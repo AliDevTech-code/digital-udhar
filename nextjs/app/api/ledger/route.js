@@ -1,0 +1,115 @@
+import {NextResponse} from 'next/server';
+import {query,transaction} from '../../../lib/db.js';
+import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle} from '../../../lib/auth.js';
+import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
+export const runtime='nodejs';
+export const dynamic='force-dynamic';
+const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
+const json=(data,status=200)=>NextResponse.json(data,{status,headers});
+const error=(message,status=400)=>json({error:message},status);
+function fail(err){
+ if(err instanceof InputError)return error(err.message);
+ if(err?.code==='23505')return error('This email or entry already exists.',409);
+ if(err.message==='DATABASE_NOT_CONFIGURED')return error('Database setup pending. Connect PostgreSQL to Vercel.',503);
+ console.error('Digital Udhar operation failed:',err?.code||err?.name||'unknown');
+ return error('Unable to complete the request. Please try again.',500);
+}
+async function data(user,params){
+ const uid=user.id,values=[uid],where=['e.user_id=$1'];
+ const add=(sql,v)=>{values.push(v);where.push(sql.replaceAll('?', '$'+values.length));};
+ if(params.get('customer'))add('e.customer_id=?',id(params.get('customer')));
+ if(['credit','payment'].includes(params.get('kind')))add('e.kind=?',params.get('kind'));
+ const q=field(params.get('q'),100,'search',false);
+ if(q)add("(c.name ILIKE '%'||?||'%' OR c.phone ILIKE '%'||?||'%' OR e.note ILIKE '%'||?||'%')",q);
+ if(params.get('from'))add('e.entry_date>=?::date',validDate(params.get('from')));
+ if(params.get('to'))add('e.entry_date<=?::date',validDate(params.get('to')));
+ const offset=Math.min(10000000,Math.max(0,parseInt(params.get('offset')||'0',10)||0));
+ const [customers,totals,entries]=await Promise.all([
+  query(`SELECT c.id,c.name,c.phone,c.address,COALESCE(SUM(CASE WHEN e.kind='credit' THEN e.total ELSE -e.total END),0) AS balance FROM du_customers c LEFT JOIN du_entries e ON e.customer_id=c.id AND e.user_id=c.user_id WHERE c.user_id=$1 GROUP BY c.id ORDER BY c.name`,[uid]),
+  query(`SELECT COALESCE(SUM(total) FILTER(WHERE kind='credit'),0) AS credit,COALESCE(SUM(total) FILTER(WHERE kind='payment'),0) AS payment,COUNT(*) AS count FROM du_entries WHERE user_id=$1`,[uid]),
+  query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,
+  COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items
+  FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE ${where.join(' AND ')} ORDER BY e.entry_date DESC,e.id DESC LIMIT 101 OFFSET $${values.length+1}`,[...values,offset])
+ ]);
+ return {user,customers:customers.rows,totals:totals.rows[0],entries:entries.rows.slice(0,100),more:entries.rows.length>100,offset};
+}
+export async function GET(req){
+ try{
+  const user=await currentUser(req);
+  if(!user)return json({user:null});
+  const p=req.nextUrl.searchParams;
+  if(p.get('export')==='csv'){
+   const {rows}=await query(`SELECT e.id,e.entry_date::text AS date,c.name AS customer,e.kind,e.total::text AS amount,e.balance_after::text AS balance,e.note FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.user_id=$1 ORDER BY e.entry_date DESC,e.id DESC`,[user.id]);
+   const content=[['Receipt','Date','Customer','Type','Amount PKR','Balance PKR','Note'],...rows.map(r=>[r.id,r.date,r.customer,r.kind,decimalMoney(r.amount),decimalMoney(r.balance),r.note])].map(r=>r.map(csvCell).join(',')).join('\r\n');
+   return new Response('\uFEFF'+content,{headers:{...headers,'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment; filename="digital-udhar-transactions.csv"'}});
+  }
+  return json(await data(user,p));
+ }catch(err){return fail(err);}
+}
+export async function POST(req){
+ try{
+  const origin=req.headers.get('origin'),host=req.headers.get('host'),site=req.headers.get('sec-fetch-site');
+  let sameOrigin=false;
+  try {
+   const o=new URL(origin);
+   const loopback=['localhost','127.0.0.1','[::1]'].includes(o.hostname);
+   sameOrigin=o.host===host&&(o.protocol==='https:'||(o.protocol==='http:'&&loopback))&&(!site||site==='same-origin');
+  }catch{}
+  if(!sameOrigin)return error('Invalid request origin.',403);
+  if(!req.headers.get('content-type')?.startsWith('application/json'))return error('Invalid request.',415);
+  if(Number(req.headers.get('content-length')||0)>100000)return error('Request too large.',413);
+  const text=await req.text();if(text.length>100000)return error('Request too large.',413);
+  let b;try{b=JSON.parse(text);}catch{return error('Invalid request.');}
+  if(!b||typeof b!=='object')return error('Invalid request.');
+  const action=b.action;
+  if(action==='signup'){
+   await throttle(req,'signup',8);const mail=email(b.email),secret=password(b.password);
+   const shop=field(b.shop,120,'shop name'),owner=field(b.owner,100,'owner name'),mobile=phone(b.phone);
+   const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',[shop,owner,mail,mobile,await hashPassword(secret)]);
+   return session(json({ok:true}),r.rows[0].id,req);
+  }
+  if(action==='login'){
+   const mail=email(b.email);await throttle(req,'login-ip',30);await throttle(req,'login-'+mail,8);
+   const record=(await query('SELECT id,password_hash FROM du_users WHERE email=$1',[mail])).rows[0];
+   if(!(await verifyPassword(b.password,record?.password_hash||dummyHash))||!record)return error('Email or password is incorrect.',401);
+   return session(json({ok:true}),record.id,req);
+  }
+  const user=await currentUser(req);if(!user)return error('Please sign in first.',401);
+  const uid=user.id;
+  if(action==='logout')return logout(json({ok:true}),req);
+  if(action==='customer'){
+   const name=field(b.name,120,'customer name'),mobile=phone(b.phone),address=field(b.address,255,'address',false);
+   const r=b.id?await query('UPDATE du_customers SET name=$1,phone=$2,address=$3 WHERE id=$4 AND user_id=$5 RETURNING id',[name,mobile,address,id(b.id),uid]):await query('INSERT INTO du_customers(user_id,name,phone,address) VALUES($1,$2,$3,$4) RETURNING id',[uid,name,mobile,address]);
+   if(!r.rows.length)return error('Customer not found.',404);return json({ok:true,id:r.rows[0].id});
+  }
+  if(action==='entry'){
+   const x=entryInput(b);
+   const entryId=await transaction(async c=>{
+    const customer=(await c.query('SELECT id FROM du_customers WHERE id=$1 AND user_id=$2 FOR UPDATE',[x.customerId,uid])).rows[0];
+    if(!customer)throw new InputError('Customer not found.');
+    const duplicate=(await c.query('SELECT id,customer_id FROM du_entries WHERE user_id=$1 AND request_key=$2',[uid,x.key])).rows[0];
+    if(duplicate){if(duplicate.customer_id!==x.customerId)throw new InputError('Invalid repeated request.');return duplicate.id;}
+    const r=(await c.query("SELECT COALESCE(SUM(CASE WHEN kind='credit' THEN total ELSE -total END),0) AS balance FROM du_entries WHERE user_id=$1 AND customer_id=$2",[uid,x.customerId])).rows[0];
+    const balance=BigInt(r.balance),total=BigInt(x.total);
+    if(x.kind==='payment'&&total>balance)throw new InputError('Wasooli cannot exceed remaining udhar.');
+    const after=balance+(x.kind==='credit'?total:-total);if(after>99999999999999n)throw new InputError('Balance limit exceeded.');
+    const entry=(await c.query('INSERT INTO du_entries(user_id,customer_id,kind,total,balance_after,entry_date,note,request_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',[uid,x.customerId,x.kind,x.total,after.toString(),x.date,x.note,x.key])).rows[0];
+    for(const i of x.items)await c.query('INSERT INTO du_items(entry_id,name,qty,price,total) VALUES($1,$2,$3,$4,$5)',[entry.id,i.name,i.qty,i.price,i.total]);
+    return entry.id;
+   });
+   const receipt=(await query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.id=$1 AND e.user_id=$2`,[entryId,uid])).rows[0];
+   return json({ok:true,receipt});
+  }
+  if(action==='profile'){
+   await query('UPDATE du_users SET shop=$1,owner=$2,phone=$3 WHERE id=$4',[field(b.shop,120,'shop'),field(b.owner,100,'owner'),phone(b.phone),uid]);return json({ok:true});
+  }
+  if(action==='password'){
+   await throttle(req,'password-'+uid,6);const record=(await query('SELECT password_hash FROM du_users WHERE id=$1',[uid])).rows[0];
+   if(!await verifyPassword(b.currentPassword,record.password_hash))return error('Current password is incorrect.',400);
+   const next=await hashPassword(password(b.newPassword));
+   await transaction(async c=>{await c.query('UPDATE du_users SET password_hash=$1 WHERE id=$2',[next,uid]);await c.query('DELETE FROM du_sessions WHERE user_id=$1',[uid]);});
+   return session(json({ok:true}),uid,req);
+  }
+  return error('Invalid action.');
+ }catch(err){return fail(err);}
+}
