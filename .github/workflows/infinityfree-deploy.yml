@@ -62,6 +62,8 @@ jobs:
               os.environ.get(key, "") for key in
               ("FTP_HOST", "FTP_USERNAME", "FTP_PASSWORD", "FTP_DIR")
           ]
+          # Normalize accidental spaces in identifiers, never modify passwords.
+          host, user, directory = host.strip(), user.strip(), directory.strip()
           if not all((host, user, password, directory)):
               sys.exit("Missing required FTP secret.")
           if host != "ftpupload.net":
@@ -101,25 +103,44 @@ jobs:
               if check.returncode:
                   sys.exit("Generated configuration failed syntax validation.")
 
+          stage = "connect to FTP server"
           try:
               with FTP_TLS(context=ssl.create_default_context()) as ftp:
                   ftp.connect(host, 21, timeout=30)
+                  stage = "verify TLS certificate and establish encryption"
+                  ftp.auth()
+                  stage = "FTP account login"
                   ftp.login(user, password)
+                  stage = "protect data channel"
                   ftp.prot_p()
                   ftp.set_pasv(True)
+                  stage = "open htdocs directory"
                   ftp.cwd(directory)
                   if config is not None:
                       # Require a successful directory listing; never overwrite an existing config.
+                      stage = "list htdocs for existing config"
                       names = {posixpath.basename(name.rstrip("/")) for name in ftp.nlst()}
                       if "config.php" in names:
                           print("Existing config.php preserved.")
                       else:
+                          stage = "upload first-time config.php"
                           ftp.storbinary("STOR config.php", io.BytesIO(config))
                           print("First-time config.php created.")
+                  stage = "upload index.php"
                   with open("index.php", "rb") as source:
                       ftp.storbinary("STOR index.php", source)
-          except all_errors:
-              sys.exit("FTPS upload failed; check hosting setup and website before retrying.")
+                  print("Server confirmed index.php transfer.")
+                  stage = "close FTPS session"
+          except all_errors as err:
+              # Never print raw server responses or credentials.
+              detail = type(err).__name__
+              reply = re.match(r"^([1-5][0-9]{2})(?:[ -]|$)", str(err))
+              if reply:
+                  detail += " / FTP reply " + reply.group(1)
+              errno = getattr(err, "errno", None)
+              if isinstance(errno, int):
+                  detail += " / errno " + str(errno)
+              sys.exit("FTPS failed at " + stage + " (" + detail + ").")
 
           print("index.php uploaded over verified FTPS.")
           PY
