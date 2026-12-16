@@ -1,0 +1,7 @@
+# Production credentials and local secrets
+config.php
+.env
+.env.*
+!.env.example
+*.log
+*.bak
