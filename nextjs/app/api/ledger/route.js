@@ -1,4 +1,5 @@
 import {NextResponse} from 'next/server';
+import {offlineSnapshot,syncOffline} from '../../../lib/offline-sync.js';
 import {query,transaction} from '../../../lib/db.js';
 import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle,adminSetupConfigured,verifyAdminSetupCode} from '../../../lib/auth.js';
 import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
@@ -9,7 +10,7 @@ const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nos
 const json=(data,status=200)=>NextResponse.json(data,{status,headers});
 const error=(message,status=400)=>json({error:message},status);
 function fail(err){
- if(err instanceof InputError)return error(err.message);
+ if(err instanceof InputError)return err.offlineOp?json({error:err.message,offlineOp:err.offlineOp},409):error(err.message);
  if(err?.code==='23505')return error('This email or entry already exists.',409);
  if(err.message==='DATABASE_NOT_CONFIGURED')return error('Database setup pending. Connect PostgreSQL to Vercel.',503);
  console.error('Digital Udhar operation failed:',err?.code||err?.name||'unknown');
@@ -40,6 +41,7 @@ export async function GET(req){
   const p=req.nextUrl.searchParams;
   if(p.get('admin_session')==='1')return json({admin:isAdmin(user),enabled:billingMode()!=='disabled',setupAvailable:!!adminEmail()&&adminSetupConfigured()});
   if(!user)return json({user:null});
+  if(p.get('offline_snapshot')==='1'){if(p.get('accountId')&&p.get('accountId')!==String(user.id))return error('Sign in to the same shop account to sync.',403);return json(await offlineSnapshot(user));}
   if(p.get('admin')==='1'){if(!isAdmin(user))return error('Admin access required.',403);return json(await adminData(user,p));}
   if(p.get('billing')==='1')return json(await billingStatus(user));
   if(p.get('export')==='csv'){
@@ -96,6 +98,7 @@ export async function POST(req){
   const user=await currentUser(req);if(!user)return error('Please sign in first.',401);
   const uid=user.id;
   if(action==='logout')return logout(json({ok:true}),req);
+  if(action==='offline_sync')return json(await syncOffline(user,b));
   if(action==='submit_payment'){await throttle(req,'payment-'+uid,12);return json(await submitPayment(user,b));}
   if(action==='review_payment'){if(!isAdmin(user))return error('Admin access required.',403);return json(await reviewPayment(user,b));}
   if(['customer','delete_customer','entry','edit_entry','delete_entry'].includes(action))await assertWriteAllowed(user);

@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS du_subscription_payments (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS du_one_pending_payment ON du_subscription_payments(user_id,mode) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS du_payment_status ON du_subscription_payments(mode,status,submitted_at DESC);
+-- Durable idempotency records for offline device sync (no customer data in browser cookies).
+CREATE TABLE IF NOT EXISTS du_offline_operations (
+ user_id BIGINT NOT NULL REFERENCES du_users(id), op_id VARCHAR(36) NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('customer','entry')), payload_hash CHAR(64) NOT NULL,
+ result_id BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(user_id,op_id)
+);
 CREATE TABLE IF NOT EXISTS du_rate_limits (
  attempt_key CHAR(64) PRIMARY KEY, attempts INTEGER NOT NULL, expires_at TIMESTAMPTZ NOT NULL
 );
