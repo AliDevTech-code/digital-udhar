@@ -10,3 +10,12 @@ const payment=makeEntry({customerId:'local:'+a,kind:'payment',date:today(),payme
 test('offline projections preserve exact amounts, customer history and pending state',()=>{const v=project(snapshot,[customer,credit,payment]);assert.equal(v.totals.balance,20000n);assert.equal(v.totals.credit,25000n);assert.equal(v.totals.payment,5000n);assert.equal(v.customers[0].entry_count,'2');assert.equal(v.entries.length,2);assert(v.entries.every(x=>x.offlinePending));assert.match(localCsv(v),/Pending sync/);assert.throws(()=>project(snapshot,[customer,payment]),/exceeds/);assert.equal(snapshot.customers.length,0);});
 test('offline acknowledgement maps customer ID and retains unacknowledged transaction',()=>{const latest={...snapshot,customers:[{id:'99',name:'Ali',credit:'0',payment:'0',balance:'0',entry_count:'0',phone:'',address:''}]};const v=afterAck({snapshot,operations:[customer,credit]},[{opId:a,kind:'customer',id:'99'}],latest);assert.equal(v.operations.length,1);assert.equal(v.operations[0].payload.customerId,'99');assert.equal(project(v.snapshot,v.operations).totals.balance,25000n);assert.throws(()=>afterAck({snapshot,operations:[customer]},[{opId:a,kind:'customer',id:'99'}],{...latest,user:{id:'2'}}),/Invalid sync/);});
 test('offline writes obey last verified subscription expiry',()=>{assert.equal(canWrite(snapshot,Date.parse('2099-01-01')),true);assert.equal(canWrite(snapshot,Date.parse('2101-01-01')),false);assert.equal(canWrite({...snapshot,billing:{mode:'disabled'}},Date.now()),true);assert.equal(canWrite({...snapshot,billing:{mode:'test',writeAllowed:false,activeUntil:'2100-01-01'}}),false);});
+
+test('integrated dashboard shows complete totals and filters only cached entries',async()=>{
+ const {dashboardProjection}=await import('../lib/offline-model.js');
+ const v={snapshot:{...snapshot,historyComplete:false},operations:[customer,credit,payment]};
+ const data=dashboardProjection(v,{customer:'local:'+a,kind:'payment',q:'ali'});
+ assert.equal(data.totals.credit,'25000');assert.equal(data.totals.payment,'5000');assert.equal(data.totals.count,'2');
+ assert.equal(data.entries.length,1);assert.equal(data.entries[0].kind,'payment');assert.equal(data.historyComplete,false);assert.equal(data.local,true);assert.equal(data.customers[0].offlineSnapshot,snapshot.syncedAt);
+ assert.equal(dashboardProjection(v,{q:'not found'}).entries.length,0);
+});

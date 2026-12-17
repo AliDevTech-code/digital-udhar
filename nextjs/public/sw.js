@@ -1,36 +1,38 @@
-// Cache only the public offline app shell and versioned static assets — never API responses.
-const CACHE='du-offline-shell-v1';
-const OFFLINE='/offline';
+// Only public app shells and versioned static assets are cached. Ledger/API
+// responses, authentication and admin pages are never cached by this worker.
+const CACHE='du-dashboard-shell-v2';
+const SHELLS=['/','/offline'];
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
-const sleepTimeout=(ms)=>AbortSignal.timeout(ms);
-const unavailable=()=>new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Digital Udhar</title><body style="font:16px system-ui;padding:25px"><h1>Internet connection required</h1><p>Connect once and enable Offline Khata in the app before visiting your shop.</p><a href="/offline">Open Offline Khata</a></body>',{headers:{'Content-Type':'text/html;charset=utf-8'}});
+const timeout=ms=>AbortSignal.timeout(ms);
+const unavailable=()=>new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Digital Udhar</title><body style="font:16px system-ui;padding:25px"><h1>Internet connection required</h1><p>Connect once, sign in and enable offline use on your phone.</p><a href="/">Open Digital Udhar</a></body>',{headers:{'Content-Type':'text/html;charset=utf-8'}});
 async function prepare(){
- const cache=await caches.open(CACHE);
- const res=await fetch(OFFLINE,{credentials:'omit',cache:'reload',signal:sleepTimeout(15000)});
- if(!res.ok)throw Error('Offline shell not available');
- const html=await res.clone().text();
- // Only versioned, same-origin Next.js public bundles. HTML contains no ledger information.
- const urls=[...new Set([...html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g)].map(m=>m[1].replaceAll('&amp;','&')))];
- if(!urls.length)throw Error('Assets missing');
- urls.push('/muhammad-ali.webp');
- for(const url of urls){const r=await fetch(url,{credentials:'omit',cache:'reload',signal:sleepTimeout(15000)});if(!r.ok)throw Error('Asset unavailable');await cache.put(url,r);}
- await cache.put(OFFLINE,res);
- return true;
+ const cache=await caches.open(CACHE),pages=[],urls=new Set(['/muhammad-ali.webp','/icon-192.png','/icon-512.png']);
+ for(const path of SHELLS){
+  const res=await fetch(path,{credentials:'omit',cache:'reload',signal:timeout(15000)});
+  if(!res.ok)throw Error('App shell not available');
+  const html=await res.clone().text();
+  for(const m of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g))urls.add(m[1].replaceAll('&amp;','&'));
+  pages.push([path,res]);
+ }
+ if(urls.size<=3)throw Error('App assets missing');
+ for(const url of urls){if(url.startsWith('/_next/static/')&&await cache.match(url))continue;const r=await fetch(url,{credentials:'omit',cache:'reload',signal:timeout(15000)});if(!r.ok)throw Error('Asset unavailable');await cache.put(url,r);}
+ // Only replace the cached shell after all its assets are present.
+ for(const [path,res] of pages)await cache.put(path,res);
 }
-self.addEventListener('message',event=>{if(event.data?.type==='PREPARE_OFFLINE'){event.waitUntil(prepare().then(()=>event.ports[0]?.postMessage({ok:true})).catch(()=>event.ports[0]?.postMessage({ok:false})));}});
+self.addEventListener('message',event=>{if(event.data?.type==='PREPARE_OFFLINE')event.waitUntil(prepare().then(()=>event.ports[0]?.postMessage({ok:true})).catch(()=>event.ports[0]?.postMessage({ok:false})));});
 self.addEventListener('fetch',event=>{
  const req=event.request,url=new URL(req.url);if(req.method!=='GET'||url.origin!==self.location.origin)return;
- if(url.pathname.startsWith('/_next/static/')||url.pathname==='/muhammad-ali.webp'){
-  event.respondWith(caches.open(CACHE).then(async c=>{const saved=await c.match(req);if(saved)return saved;const res=await fetch(req);if(res.ok)await c.put(req,res.clone());return res;}));return;
+ if(url.pathname.startsWith('/_next/static/')||['/muhammad-ali.webp','/icon-192.png','/icon-512.png'].includes(url.pathname)){
+  event.respondWith(caches.open(CACHE).then(async c=>{const saved=await c.match(req);if(saved)return saved;const old=await caches.match(req);if(old)return old;const res=await fetch(req);if(res.ok)await c.put(req,res.clone());return res;}));return;
  }
- if(req.mode!=='navigate')return;
+ if(req.mode!=='navigate'||!SHELLS.includes(url.pathname))return;
  event.respondWith((async()=>{
-  const cache=await caches.open(CACHE);
-  try{return await fetch(req,{signal:sleepTimeout(5000)});}catch{
-   if(url.pathname===OFFLINE){const shell=await cache.match(OFFLINE);if(shell)return shell;}
-   if(url.pathname==='/'&&await cache.match(OFFLINE))return Response.redirect(new URL(OFFLINE,self.location.origin).href,302);
-   return unavailable();
-  }
+  try{const res=await fetch(req,{signal:timeout(5000)});if(res.ok||res.status<500)return res;}catch{}
+  const c=await caches.open(CACHE);const shell=await c.match(url.pathname);
+  if(shell)return shell;
+  // Older encrypted copies remain recoverable; no account data is cached.
+  if(url.pathname==='/offline'){const old=await caches.open('du-offline-shell-v1').then(c=>c.match('/offline'));if(old)return old;}
+  return unavailable();
  })());
 });

@@ -51,3 +51,16 @@
 @media(max-width:330px){.offline-header .brand-logo{width:39px;height:39px}.offline-tabs button svg{width:17px}.offline-network{font-size:10px}.offline-portal .balance-banner{padding:14px}.offline-portal .balance-banner h2{font-size:28px}.offline-lock-card{padding:18px 13px}}
 
 .creator-credit{display:inline-flex;align-items:center;gap:11px;max-width:100%;text-align:left;background:var(--surface);color:var(--ink);padding:9px 16px 9px 9px;border:1px solid var(--line);border-radius:16px;margin:0 auto 11px;box-shadow:0 3px 14px #0b493c0a}.creator-credit:hover{background:#f0f8f4}.creator-credit img{height:48px;width:48px;flex-shrink:0;object-fit:cover;border-radius:50%;border:2px solid #c9e6dc}.creator-credit>span{display:grid;gap:2px;min-width:0}.creator-credit strong{display:block;font-size:15px;line-height:1.25;color:var(--green);overflow-wrap:anywhere}.creator-credit small{font-size:10px;color:#587469;line-height:1.2}.creator-credit:focus-visible{outline-offset:4px}
+
+/* The normal dashboard now works on a trusted phone both online and offline. */
+.device-status{display:flex;align-items:center;gap:11px;flex-wrap:wrap;padding:11px 13px;border:1px solid #d7e7dc;border-radius:12px;background:#fff;margin:0 0 14px}
+.device-status-icon{background:#e8f4ec;color:#176b4e;border-radius:10px;padding:8px;display:grid;place-items:center;flex:none}
+.device-status-icon.down{background:#fff1d9;color:#976217}
+.device-status-copy{flex:1;min-width:90px;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:3px}
+.device-status-copy strong{font-size:13px;color:var(--green)}
+.device-status-copy small,.device-history-note{color:#64766e;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.device-status .btn{flex:none;min-height:35px;font-size:12px;padding:7px 11px}
+.device-warning{display:flex;align-items:flex-start;gap:9px;padding:12px;border:1px solid #ecd6ad;border-radius:12px;background:#fffbeb;color:#795016;margin:0 0 12px;font-size:13px;overflow-wrap:anywhere}
+.device-warning svg{flex:none}.device-warning .inline-actions{margin-top:8px;flex-wrap:wrap}
+.device-history-note{margin:0 0 12px}
+@media(max-width:360px){.device-status .btn{width:100%}.device-status-copy{min-width:70px}}

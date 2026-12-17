@@ -36,3 +36,16 @@ export function afterAck(vault,results,snapshot){
 export function localCsv(view){
  return '\uFEFF'+[['Receipt','Date','Customer','Kind','Amount PKR','Balance PKR','Note','Sync status'],...view.entries.map(r=>[r.offlinePending?'Pending':r.id,r.entry_date,r.customer_name,r.kind,decimalMoney(r.total),decimalMoney(r.balance_after),r.note,r.offlinePending?'Pending sync':'Last synced'])].map(r=>r.map(csvCell).join(',')).join('\r\n');
 }
+
+// Adapt the existing projection to the original dashboard's paged data shape.
+// The cached history can be partial; customer summaries always use full balances.
+export function dashboardProjection(v,filters={},offset=0){
+ let view,conflict=null;
+ try{view=project(v.snapshot,v.operations);}catch(e){view=project(v.snapshot,[]);conflict=e.message;}
+ const q=String(filters.q||'').toLowerCase().trim();
+ const entries=view.entries.filter(e=>(!filters.customer||e.customer_id===filters.customer)&&(!filters.kind||e.kind===filters.kind)&&(!filters.from||e.entry_date>=filters.from)&&(!filters.to||e.entry_date<=filters.to)&&(!q||[e.customer_name,e.customer_phone,e.note].some(x=>String(x||'').toLowerCase().includes(q))));
+ const customers=view.customers.map(c=>({...c,offlineSnapshot:v.snapshot.syncedAt}));
+ const billing={...v.snapshot.billing,writeAllowed:canWrite(v.snapshot)&&!conflict};
+ if(!billing.writeAllowed&&billing.state!=='expired'&&!conflict)billing.state='expired';
+ return {user:v.snapshot.user,billing,customers,entries:entries.slice(offset,offset+100),offset,more:entries.length>offset+100,totals:{credit:String(view.totals.credit),payment:String(view.totals.payment),count:String(customers.reduce((n,c)=>n+BigInt(c.entry_count||0),0n))},historyComplete:v.snapshot.historyComplete,local:true,conflict};
+}
