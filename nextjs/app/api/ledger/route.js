@@ -2,6 +2,7 @@ import {NextResponse} from 'next/server';
 import {query,transaction} from '../../../lib/db.js';
 import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle} from '../../../lib/auth.js';
 import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
+import {adminEmail,isAdmin,billingStatus,assertWriteAllowed,submitPayment,reviewPayment,adminData} from '../../../lib/billing.js';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
@@ -24,20 +25,22 @@ async function data(user,params){
  if(params.get('from'))add('e.entry_date>=?::date',validDate(params.get('from')));
  if(params.get('to'))add('e.entry_date<=?::date',validDate(params.get('to')));
  const offset=Math.min(10000000,Math.max(0,parseInt(params.get('offset')||'0',10)||0));
- const [customers,totals,entries]=await Promise.all([
+ const [customers,totals,entries,billing]=await Promise.all([
   query(`SELECT c.id,c.name,c.phone,c.address,COALESCE(SUM(CASE WHEN e.kind='credit' THEN e.total ELSE -e.total END),0) AS balance, COALESCE(SUM(e.total) FILTER(WHERE e.kind='credit'),0) AS credit, COALESCE(SUM(e.total) FILTER(WHERE e.kind='payment'),0) AS payment, COUNT(e.id) AS entry_count, MAX(e.entry_date)::text AS last_activity FROM du_customers c LEFT JOIN du_entries e ON e.customer_id=c.id AND e.user_id=c.user_id AND e.deleted_at IS NULL WHERE c.user_id=$1 AND c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`,[uid]),
   query(`SELECT COALESCE(SUM(total) FILTER(WHERE kind='credit'),0) AS credit,COALESCE(SUM(total) FILTER(WHERE kind='payment'),0) AS payment,COUNT(*) AS count FROM du_entries WHERE user_id=$1 AND deleted_at IS NULL`,[uid]),
   query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.version,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,
   COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items
-  FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE ${where.join(' AND ')} ORDER BY e.entry_date DESC,e.id DESC LIMIT 101 OFFSET $${values.length+1}`,[...values,offset])
+  FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE ${where.join(' AND ')} ORDER BY e.entry_date DESC,e.id DESC LIMIT 101 OFFSET $${values.length+1}`,[...values,offset]), billingStatus(user)
  ]);
- return {user,customers:customers.rows,totals:totals.rows[0],entries:entries.rows.slice(0,100),more:entries.rows.length>100,offset};
+ return {user,billing,customers:customers.rows,totals:totals.rows[0],entries:entries.rows.slice(0,100),more:entries.rows.length>100,offset};
 }
 export async function GET(req){
  try{
   const user=await currentUser(req);
   if(!user)return json({user:null});
   const p=req.nextUrl.searchParams;
+  if(p.get('admin')==='1'){if(!isAdmin(user))return error('Admin access required.',403);return json(await adminData(user,p));}
+  if(p.get('billing')==='1')return json(await billingStatus(user));
   if(p.get('export')==='csv'){
    const {rows}=await query(`SELECT e.id,e.entry_date::text AS date,c.name AS customer,e.kind,e.total::text AS amount,e.balance_after::text AS balance,e.note FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.user_id=$1 AND e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY e.entry_date DESC,e.id DESC`,[user.id]);
    const content=[['Receipt','Date','Customer','Type','Amount PKR','Balance PKR','Note'],...rows.map(r=>[r.id,r.date,r.customer,r.kind,decimalMoney(r.amount),decimalMoney(r.balance),r.note])].map(r=>r.map(csvCell).join(',')).join('\r\n');
@@ -64,6 +67,7 @@ export async function POST(req){
   const action=b.action;
   if(action==='signup'){
    await throttle(req,'signup',8);const mail=email(b.email),secret=password(b.password);
+   if(adminEmail()&&mail===adminEmail())return error('This account is reserved. Sign in with your existing admin account.',403);
    const shop=field(b.shop,120,'shop name'),owner=field(b.owner,100,'owner name'),mobile=phone(b.phone);
    const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',[shop,owner,mail,mobile,await hashPassword(secret)]);
    return session(json({ok:true}),r.rows[0].id,req);
@@ -77,6 +81,9 @@ export async function POST(req){
   const user=await currentUser(req);if(!user)return error('Please sign in first.',401);
   const uid=user.id;
   if(action==='logout')return logout(json({ok:true}),req);
+  if(action==='submit_payment'){await throttle(req,'payment-'+uid,12);return json(await submitPayment(user,b));}
+  if(action==='review_payment'){if(!isAdmin(user))return error('Admin access required.',403);return json(await reviewPayment(user,b));}
+  if(['customer','delete_customer','entry','edit_entry','delete_entry'].includes(action))await assertWriteAllowed(user);
   if(action==='customer'){
    const name=field(b.name,120,'customer name'),mobile=phone(b.phone),address=field(b.address,255,'address',false);
    const r=b.id?await query('UPDATE du_customers SET name=$1,phone=$2,address=$3 WHERE id=$4 AND user_id=$5 AND deleted_at IS NULL RETURNING id',[name,mobile,address,id(b.id),uid]):await query('INSERT INTO du_customers(user_id,name,phone,address) VALUES($1,$2,$3,$4) RETURNING id',[uid,name,mobile,address]);

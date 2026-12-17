@@ -40,6 +40,24 @@ CREATE TABLE IF NOT EXISTS du_entry_revisions (
 );
 CREATE INDEX IF NOT EXISTS du_entry_revisions_entry ON du_entry_revisions(user_id,entry_id);
 
+-- Billing is separated by mode so test approvals cannot become paid subscriptions.
+CREATE TABLE IF NOT EXISTS du_subscriptions (
+ user_id BIGINT NOT NULL REFERENCES du_users(id), mode TEXT NOT NULL CHECK(mode IN ('test','live')),
+ trial_started_at TIMESTAMPTZ NOT NULL DEFAULT now(), paid_until TIMESTAMPTZ,
+ PRIMARY KEY(user_id,mode)
+);
+CREATE TABLE IF NOT EXISTS du_subscription_payments (
+ id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES du_users(id),
+ mode TEXT NOT NULL CHECK(mode IN ('test','live')), tid VARCHAR(80) NOT NULL,
+ amount_pkr INTEGER NOT NULL CHECK(amount_pkr=300),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+ submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(), reviewed_at TIMESTAMPTZ,
+ reviewed_by BIGINT REFERENCES du_users(id), review_note VARCHAR(250) NOT NULL DEFAULT '',
+ approved_until TIMESTAMPTZ,
+ UNIQUE(mode,tid), FOREIGN KEY(user_id,mode) REFERENCES du_subscriptions(user_id,mode)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS du_one_pending_payment ON du_subscription_payments(user_id,mode) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS du_payment_status ON du_subscription_payments(mode,status,submitted_at DESC);
 CREATE TABLE IF NOT EXISTS du_rate_limits (
  attempt_key CHAR(64) PRIMARY KEY, attempts INTEGER NOT NULL, expires_at TIMESTAMPTZ NOT NULL
 );
