@@ -19,3 +19,11 @@ test('integrated dashboard shows complete totals and filters only cached entries
  assert.equal(data.entries.length,1);assert.equal(data.entries[0].kind,'payment');assert.equal(data.historyComplete,false);assert.equal(data.local,true);assert.equal(data.customers[0].offlineSnapshot,snapshot.syncedAt);
  assert.equal(dashboardProjection(v,{q:'not found'}).entries.length,0);
 });
+
+test('sync acknowledgement preserves entries recorded during an in-flight upload',()=>{
+ const latest={...snapshot,customers:[{id:'99',name:'Ali',credit:'0',payment:'0',balance:'0',entry_count:'0',phone:'',address:''}]};
+ const local={snapshot,operations:[customer,credit,payment],deviceId:'test-device'};
+ const v=afterAck(local,[{opId:a,kind:'customer',id:'99'}],latest);
+ assert.equal(v.deviceId,'test-device');assert.equal(v.aliases['local:'+a],'99');
+ assert.deepEqual(v.operations.map(o=>o.payload.customerId),['99','99']);assert.equal(project(v.snapshot,v.operations).totals.balance,20000n);
+});

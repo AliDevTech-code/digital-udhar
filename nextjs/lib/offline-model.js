@@ -31,7 +31,8 @@ export function afterAck(vault,results,snapshot){
  if(results.length!==acknowledged.size||String(snapshot.user.id)!==String(vault.snapshot.user.id))throw new Error('Invalid sync response.');
  // Preserve any queued operations that were not in this acknowledged batch.
  const operations=vault.operations.filter(op=>!acknowledged.has(op.opId)).map(op=>op.kind==='entry'&&customers.has(op.payload.customerId)?{...op,payload:{...op.payload,customerId:customers.get(op.payload.customerId)}}:op);
- return {snapshot,operations};
+ const aliases=Object.fromEntries(Object.entries({...vault.aliases,...Object.fromEntries(customers)}).slice(-5000));
+ return {...vault,snapshot,operations,aliases};
 }
 export function localCsv(view){
  return '\uFEFF'+[['Receipt','Date','Customer','Kind','Amount PKR','Balance PKR','Note','Sync status'],...view.entries.map(r=>[r.offlinePending?'Pending':r.id,r.entry_date,r.customer_name,r.kind,decimalMoney(r.total),decimalMoney(r.balance_after),r.note,r.offlinePending?'Pending sync':'Last synced'])].map(r=>r.map(csvCell).join(',')).join('\r\n');
@@ -40,6 +41,7 @@ export function localCsv(view){
 // Adapt the existing projection to the original dashboard's paged data shape.
 // The cached history can be partial; customer summaries always use full balances.
 export function dashboardProjection(v,filters={},offset=0){
+ if(v.aliases?.[filters.customer])filters={...filters,customer:v.aliases[filters.customer]};
  let view,conflict=null;
  try{view=project(v.snapshot,v.operations);}catch(e){view=project(v.snapshot,[]);conflict=e.message;}
  const q=String(filters.q||'').toLowerCase().trim();

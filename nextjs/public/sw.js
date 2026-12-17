@@ -1,6 +1,6 @@
 // Only public app shells and versioned static assets are cached. Ledger/API
 // responses, authentication and admin pages are never cached by this worker.
-const CACHE='du-dashboard-shell-v2';
+const CACHE='du-dashboard-shell-v3';
 const SHELLS=['/','/offline'];
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
@@ -31,6 +31,7 @@ self.addEventListener('fetch',event=>{
   try{const res=await fetch(req,{signal:timeout(5000)});if(res.ok||res.status<500)return res;}catch{}
   const c=await caches.open(CACHE);const shell=await c.match(url.pathname);
   if(shell)return shell;
+  const previous=await caches.open('du-dashboard-shell-v2').then(c=>c.match(url.pathname));if(previous)return previous;
   // Older encrypted copies remain recoverable; no account data is cached.
   if(url.pathname==='/offline'){const old=await caches.open('du-offline-shell-v1').then(c=>c.match('/offline'));if(old)return old;}
   return unavailable();

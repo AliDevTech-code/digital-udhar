@@ -45,7 +45,7 @@ function EntryList({entries,onEdit,onDelete,busy}){
 function CustomerHistoryList({customers,onSelect,emptyMessage='Add a customer and record a transaction.'}){
  return customers.length?<div className="customer-compact">{customers.map(c=><button key={c.id} className="compact-row history-customer" onClick={()=>onSelect(c)}><span className="customer-avatar">{c.name.slice(0,1).toUpperCase()}</span><div><strong>{c.name}</strong><small>{c.entry_count||'0'} transactions{c.last_activity?' · '+formatDate(c.last_activity):''}</small></div><span>{money(c.balance)}</span><ChevronRight size={16}/></button>)}</div>:<Empty icon={Users} title="No customers" message={emptyMessage}/>;
 }
-function CustomerForm({editing,onSave,onCancel,busy}){return <form onSubmit={e=>{e.preventDefault();onSave({action:'customer',id:editing?.id,...Object.fromEntries(new FormData(e.currentTarget))});}} key={editing?.id||'new'}><Field label="Customer name" name="name" defaultValue={editing?.name||''} required maxLength={120} placeholder="Customer ka naam"/><Field label="Phone / WhatsApp" name="phone" type="tel" placeholder="03xx xxxxxxx" defaultValue={editing?.phone||''} maxLength={30}/><Field label="Address (optional)" name="address" defaultValue={editing?.address||''} maxLength={255} placeholder="Area or address"/><div className="modal-actions"><Btn type="button" variant="secondary" onClick={onCancel}>Cancel</Btn><Btn disabled={busy}>{busy?'Saving…':'Save customer'} <CheckCircle2 size={17}/></Btn></div></form>;}
+function CustomerForm({editing,onSave,onCancel,busy}){const key=useRef(null);return <form onSubmit={e=>{e.preventDefault();if(!key.current)key.current=crypto.randomUUID();onSave({action:'customer',id:editing?.id,requestKey:key.current,...Object.fromEntries(new FormData(e.currentTarget))});}} key={editing?.id||'new'}><Field label="Customer name" name="name" defaultValue={editing?.name||''} required maxLength={120} placeholder="Customer ka naam"/><Field label="Phone / WhatsApp" name="phone" type="tel" placeholder="03xx xxxxxxx" defaultValue={editing?.phone||''} maxLength={30}/><Field label="Address (optional)" name="address" defaultValue={editing?.address||''} maxLength={255} placeholder="Area or address"/><div className="modal-actions"><Btn type="button" variant="secondary" onClick={onCancel}>Cancel</Btn><Btn disabled={busy}>{busy?'Saving…':'Save customer'} <CheckCircle2 size={17}/></Btn></div></form>;}
 function Modal({title,children,onClose}){useEffect(()=>{const handle=e=>{if(e.key==='Escape')onClose();};document.addEventListener('keydown',handle);const before=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.removeEventListener('keydown',handle);document.body.style.overflow=before;};},[onClose]);return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section className="modal" role="dialog" aria-modal="true" aria-label={title}><div className="modal-header"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close dialog"><X size={22}/></button></div>{children}</section></div>;}
 function EntryForm({customers,preset,onSave,onAdd,busy,mappedIds}){
  const editing=preset.editing;
@@ -67,7 +67,7 @@ export default function Dashboard(){
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[initialError,setInitialError]=useState(''),[tab,setTab]=useState('home'),[drawer,setDrawer]=useState(false),[message,setMessage]=useState(null),[busy,setBusy]=useState(false),[modal,setModal]=useState(null),[selectedCustomer,setSelectedCustomer]=useState(null),[search,setSearch]=useState(''),[filters,setFilters]=useState(blankFilters),[applied,setApplied]=useState(blankFilters),[preset,setPreset]=useState({}),[entryVersion,setEntryVersion]=useState(0),[installEvent,setInstallEvent]=useState(null);
  const [refreshing,setRefreshing]=useState(false),loadSequence=useRef(0);
  const [device,setDevice]=useState({enabled:false,offline:false,pending:0,legacy:false,warning:''}),[preparing,setPreparing]=useState(false);
- const service=useRef(null),dataRef=useRef(null),deviceRef=useRef(device),queryRef=useRef({f:blankFilters,offset:0}),mappedIds=useRef({}),busyRef=useRef(false);
+ const service=useRef(null),dataRef=useRef(null),deviceRef=useRef(device),queryRef=useRef({f:blankFilters,offset:0}),mappedIds=useRef({}),busyRef=useRef(false),syncTask=useRef(null),syncAgain=useRef(false);
  if(!service.current)service.current=new DashboardKhata();
  const toast=(text,kind='error')=>setMessage({text,kind});
  const applyMapping=useCallback(mapping=>{
@@ -88,13 +88,38 @@ export default function Dashboard(){
   if(!result.data.user&&result.status.warning)setInitialError(result.status.warning);
  },[applyMapping]);
  useEffect(()=>{if(!message)return;const t=setTimeout(()=>setMessage(null),6000);return()=>clearTimeout(t);},[message]);
- const load=useCallback(async(f=blankFilters,offset=0)=>{
+ // The background network worker is independent of the save/navigation path.
+ const startSync=useCallback(function sync(){
+  if(!navigator.onLine||!dataRef.current?.user||!deviceRef.current.enabled)return;
+  if(syncTask.current){syncAgain.current=true;return;}
+  const {f,offset}=queryRef.current,sequence=loadSequence.current;
+  syncTask.current=service.current.load(f,offset).then(result=>{
+   const currentUser=dataRef.current?.user;
+   if(!currentUser)return;
+   if(!result.data.user||String(result.data.user.id)!==String(currentUser.id)){apply(result);return;}
+   if(sequence===loadSequence.current&&!busyRef.current)apply(result);
+   else{applyMapping(result.mapped||{});syncAgain.current=true;}
+  }).catch(e=>{
+   if(e.connection&&sequence===loadSequence.current&&!busyRef.current){const next={...deviceRef.current,offline:true};deviceRef.current=next;setDevice(next);}
+   else if(!e.connection&&sequence===loadSequence.current&&!busyRef.current)setMessage({text:e.message,kind:'error'});
+  }).finally(()=>{
+   syncTask.current=null;
+   if(syncAgain.current){syncAgain.current=false;setTimeout(sync,150);}
+  });
+ },[apply,applyMapping]);
+ const load=useCallback(async(f=blankFilters,offset=0,forceOnline=false)=>{
   f={...f,customer:mappedIds.current[f.customer]||f.customer||''};
   queryRef.current={f,offset};const sequence=++loadSequence.current;
+  // Once enabled, switching screens reads the encrypted copy immediately.
+  // A slow connection cannot prevent opening the customer history.
+  if(!forceOnline&&deviceRef.current.enabled&&dataRef.current?.user){
+   const cached=await service.current.readLocal(dataRef.current.user,f,offset,deviceRef.current.offline);
+   if(cached){if(sequence===loadSequence.current)apply(cached);else applyMapping(cached.mapped||{});startSync();return cached.data;}
+  }
   const result=await service.current.load(f,offset);
   if(sequence===loadSequence.current)apply(result);else applyMapping(result.mapped||{});
   return result.data;
- },[apply,applyMapping]);
+ },[apply,applyMapping,startSync]);
  useEffect(()=>{
   load().then(()=>{if(deviceRef.current.enabled&&navigator.onLine)prepareOfflineShell().catch(()=>{});}).catch(e=>{setInitialError(e.message);setData({user:null});}).finally(()=>setLoading(false));
   const handler=e=>{e.preventDefault();setInstallEvent(e)};
@@ -102,10 +127,10 @@ export default function Dashboard(){
   const foreground=()=>{if(document.visibilityState==='visible')refreshConnection();};
   window.addEventListener('beforeinstallprompt',handler);window.addEventListener('online',refreshConnection);window.addEventListener('offline',refreshConnection);document.addEventListener('visibilitychange',foreground);
   if('serviceWorker' in navigator&&window.isSecureContext)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{});
-  const timer=setInterval(()=>{if(document.visibilityState==='visible'&&(deviceRef.current.enabled||deviceRef.current.offline))refreshConnection();},30000);
+  const timer=setInterval(()=>{if(document.visibilityState==='visible'&&(deviceRef.current.enabled||deviceRef.current.offline)&&!busyRef.current&&!syncTask.current)refreshConnection();},10000);
   return()=>{clearInterval(timer);window.removeEventListener('beforeinstallprompt',handler);window.removeEventListener('online',refreshConnection);window.removeEventListener('offline',refreshConnection);document.removeEventListener('visibilitychange',foreground);};
  },[load]);
- const refreshNow=async()=>{setRefreshing(true);try{const {f,offset}=queryRef.current;await load(f,offset);if(!deviceRef.current.warning)toast(deviceRef.current.pending?'Records are saved on your phone. Sync will continue when connected.':deviceRef.current.offline?'Offline copy refreshed.':'Khata refreshed.','success');}catch(e){toast(e.message);}finally{setRefreshing(false);}};
+ const refreshNow=async()=>{setRefreshing(true);try{const {f,offset}=queryRef.current;await load(f,offset,true);if(!deviceRef.current.warning)toast(deviceRef.current.pending?'Records are saved on your phone. Sync will continue when connected.':deviceRef.current.offline?'Offline copy refreshed.':'Khata refreshed.','success');}catch(e){toast(e.message);}finally{setRefreshing(false);}};
  const enable=async()=>{if(preparing||busyRef.current)return;setPreparing(true);busyRef.current=true;try{const {f,offset}=queryRef.current;apply(await service.current.enable(dataRef.current.user,f,offset));toast('Offline ready. Use this same dashboard without internet.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
  const disable=async()=>{if(!confirm('Remove the offline copy from this phone? Your synced online records will remain.'))return;setPreparing(true);busyRef.current=true;try{await service.current.disable(dataRef.current.user);await load();toast('Offline copy removed.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
  const discardRejected=async()=>{if(!confirm('Remove the rejected pending transaction? The server did not accept it. Save a CSV first, then enter the corrected amount.'))return;setPreparing(true);busyRef.current=true;try{const {f,offset}=queryRef.current;apply(await service.current.discardRejected(dataRef.current.user,f,offset));toast('Rejected transaction removed. You can enter the corrected amount.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
@@ -116,16 +141,17 @@ export default function Dashboard(){
  const navigate=(id)=>{if(id==='entry'&&!gate())return;setSearch('');setTab(id);setDrawer(false);setSelectedCustomer(null);if(id==='transactions'||id==='home'){setFilters(blankFilters);setApplied(blankFilters);load().catch(e=>toast(e.message));}if(id==='entry'){setPreset({});setEntryVersion(v=>v+1);}};
  const entry=(kind,c)=>{if(!gate())return;setPreset({kind,customer:c?.id||''});setEntryVersion(v=>v+1);setTab('entry');setDrawer(false);};
  const mutate=async(body,msg,callback)=>{
-  if(busyRef.current)return;busyRef.current=true;setBusy(true);
+  if(busyRef.current)return;busyRef.current=true;setBusy(true);++loadSequence.current;let localSaved=false;
   try{
    if(body.customerId&&mappedIds.current[body.customerId])body={...body,customerId:mappedIds.current[body.customerId]};
    const account=dataRef.current?.user;const f=tab==='customer'&&selectedCustomer?{...applied,customer:mappedIds.current[selectedCustomer]||selectedCustomer}:blankFilters;
-   const outcome=await service.current.mutate(body,account,f);
-   queryRef.current={f,offset:0};apply(outcome);
+   const outcome=await service.current.mutate(body,account,f,0,deviceRef.current.enabled,deviceRef.current.offline);localSaved=!!outcome.localSaved;
+   const nextF=localSaved&&body.action==='entry'?{...blankFilters,customer:outcome.mapped?.[body.customerId]||body.customerId}:f;
+   queryRef.current={f:nextF,offset:0};apply(outcome);
+   if(outcome.queued)toast('Saved on this phone — pending sync.','success');else if(msg)toast(msg,'success');
    if(body.action==='logout'||!outcome.data.user){mappedIds.current={};setTab('home');setModal(null);setSelectedCustomer(null);}
    else await callback?.(outcome.result);
-   if(outcome.queued)toast('Saved on this phone — pending sync.','success');else if(msg)toast(msg,'success');
-  }catch(e){toast(e.message);}finally{busyRef.current=false;setBusy(false);}
+  }catch(e){toast(e.message);}finally{busyRef.current=false;setBusy(false);if(localSaved)startSync();}
  };
  const selectCustomer=async(c,offset=0)=>{const id=mappedIds.current[c.id]||c.id;setSelectedCustomer(id);setTab('customer');setFilters({...blankFilters,customer:id});setApplied({...blankFilters,customer:id});try{await load({...blankFilters,customer:id},offset);}catch(e){toast(e.message);}};
  const editEntry=(record)=>{if(!gate()||!onlineOnly())return;setPreset({editing:record,customer:record.customer_id});setEntryVersion(v=>v+1);setTab('entry');setDrawer(false);};
@@ -147,12 +173,12 @@ export default function Dashboard(){
  <section className="device-status" aria-label="Offline status">
  <div className={'device-status-icon '+(device.offline?'down':'')}>{device.offline?<WifiOff size={19}/>:<Wifi size={19}/>}</div>
  <div className="device-status-copy"><strong>{device.offline?'Offline':device.pending?'Online · Sync pending':device.enabled?'Offline ready':'Online'}</strong><small>{device.pending?device.pending+' pending change'+(device.pending===1?'':'s')+' · Saved on this phone':device.enabled?(device.offline?'Use your khata as usual. Changes sync on reconnect.':'Same dashboard works without internet.'):device.legacy?'An earlier offline copy needs recovery first.':device.otherCopy?'Another shop has pending records on this phone.':'Enable only on your personal phone; anyone using this browser can open its offline copy.'}</small></div>
- {device.legacy?<a href="/offline" className="btn secondary">Recover old copy</a>:!device.enabled&&!device.otherCopy&&!device.offline?<Btn variant="secondary" onClick={enable} disabled={preparing||busy}>{preparing?'Preparing…':'Enable offline'}</Btn>:device.enabled&&device.pending>0?<Btn variant="secondary" onClick={refreshNow} disabled={refreshing||busy||device.offline}><RefreshCw size={16}/> Sync</Btn>:null}
+ {device.legacy?<a href="/offline" className="btn secondary">Recover old copy</a>:!device.enabled&&!device.otherCopy&&!device.offline?<Btn variant="secondary" onClick={enable} disabled={preparing||busy}>{preparing?'Preparing…':'Enable offline'}</Btn>:device.enabled&&device.pending>0?<Btn variant="secondary" onClick={refreshNow} disabled={refreshing||busy}><RefreshCw size={16}/> Sync</Btn>:null}
  </section>
  {device.warning&&<div className="device-warning" role="status"><AlertCircle size={17}/><div>{device.warning}{device.rejected&&<div className="inline-actions"><Btn variant="secondary" onClick={exportCsv}><Download size={15}/> Save CSV</Btn><Btn variant="danger" disabled={preparing||busy} onClick={discardRejected}>Remove rejected entry</Btn></div>}</div></div>}
  {data.local&&data.historyComplete===false&&<p className="device-history-note">Offline history contains recent transactions only; customer balances include the full last-synced ledger.</p>}
  {tab!=='subscription'&&<BillingBanner billing={billing} onOpen={()=>navigate('subscription')}/>}
- {tab==='subscription'&&<SubscriptionPanel billing={billing} busy={busy} onSubmit={(tid,done)=>mutate({action:'submit_payment',tid},'Payment request submitted. Wait for admin review.',done)} onRefresh={()=>load().catch(e=>toast(e.message))} toast={toast}/>}
+ {tab==='subscription'&&<SubscriptionPanel billing={billing} busy={busy} onSubmit={(tid,done)=>mutate({action:'submit_payment',tid},'Payment request submitted. Wait for admin review.',done)} onRefresh={()=>load(blankFilters,0,true).catch(e=>toast(e.message))} toast={toast}/>}
  {tab==='home'&&<><SectionTitle title={'Assalam-o-Alaikum, '+user.owner.split(' ')[0]+'!'} subtitle="Aaj ka hisaab, ek nazar mein." action={<Btn variant="secondary" disabled={refreshing} onClick={refreshNow}><RefreshCw size={17} className={refreshing?'spin':''}/><span>Refresh</span></Btn>}/>
  <section className="balance-banner"><div className="balance-main"><div className="balance-kicker"><span className="dot"/> Total outstanding / Baqaya</div><h2>{money(remaining)}</h2><p>From all your customers</p><div className="banner-actions"><Btn onClick={()=>entry('credit')}><ArrowUpRight size={19}/> Add Udhar</Btn><Btn variant="light" onClick={()=>entry('payment')}><ArrowDownLeft size={19}/> Add Wasooli</Btn></div></div><div className="banner-art"><div className="wallet-art"><Wallet size={78} strokeWidth={1.4}/></div><div className="art-circle one"/><div className="art-circle two"/></div></section>
  <div className="stats-grid"><Stat title="Total Udhar" value={money(totals.credit)} icon={ArrowUpRight} color="orange" foot="All credit transactions"/><Stat title="Total Wasooli" value={money(totals.payment)} icon={ArrowDownLeft} foot="Total collected"/><Stat title="Customers" value={customers.length} icon={Users} color="blue" foot="Registered khata accounts"/></div>
