@@ -9,3 +9,26 @@
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 
 @media(max-width:300px){.landing-top{flex-wrap:wrap;gap:12px}.landing-top .secure-pill{font-size:10px}.banner-actions .btn{flex-grow:1}.search-bar span{display:none}.entry-row .entry-amount{max-width:44%}.entry-amount small{font-size:9px}.receipt{padding:12px}.modal{padding-left:12px;padding-right:12px}.kind-toggle button{font-size:12px}.kind-toggle svg{width:16px;flex-shrink:0}.stats-grid{gap:7px}.stat-top{flex-wrap:wrap}.stat-top .stat-icon{margin-left:auto}}
+
+/* Customer-level khata and balance receipts */
+.ordered-dashboard{grid-template-columns:minmax(0,1fr)!important;gap:14px}
+.history-customer>div{min-width:0;flex:1}.history-customer>div strong,.history-customer>div small{display:block;overflow-wrap:anywhere}.history-customer>div small{font-size:11px;color:var(--muted);margin-top:4px}.history-customer>span:last-of-type{flex-shrink:0;font-size:12px;font-weight:700}.history-customer svg{flex-shrink:0}
+.statement-shortcuts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.statement-shortcuts .btn{flex:1;min-width:0;font-size:12px;padding:8px 10px}
+.customer-totals{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;color:#edf7f2}.customer-totals span{font-size:12px;display:flex;flex-direction:column;gap:5px}.customer-totals strong{font-size:16px;color:#fff;font-weight:700;overflow-wrap:anywhere}
+.statement-title{font-size:12px;font-weight:700;color:#e7f3ed}.customer-contact .btn{justify-content:center;white-space:normal;text-align:center}
+.ledger-entries{display:grid;gap:12px}.ledger-entry{border:1px solid var(--line);border-radius:14px;padding:12px;min-width:0;background:#fff}.ledger-entry-top{display:flex;gap:10px;align-items:center;min-width:0}.ledger-entry-top .entry-detail{flex:1;min-width:0}.ledger-entry-top .entry-amount{min-width:0;overflow-wrap:anywhere;text-align:right}.ledger-entry-top .entry-amount strong{font-size:14px}.ledger-products{display:grid;gap:8px;background:#f6faf7;border-radius:10px;margin-top:13px;padding:11px}.ledger-products>div{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px}.ledger-products span{min-width:0;overflow-wrap:anywhere}.ledger-products small{display:block;color:var(--muted);margin-top:3px;font-size:11px}.ledger-products strong{flex-shrink:0;font-size:12px}.entry-note{color:var(--muted);font-size:12px;overflow-wrap:anywhere;margin-top:12px}.ledger-entry-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px;padding-top:11px;border-top:1px solid var(--line)}.ledger-entry-bottom>span{font-size:12px;color:var(--muted)}.ledger-entry-bottom>span strong{color:var(--green)}.inline-actions{display:flex;flex-wrap:wrap;gap:7px;min-width:0}.inline-actions .btn{font-size:12px;padding:8px 11px;min-height:36px}.btn.danger{color:#b42318;background:#fff6f4;border:1px solid #f4c9c5}.btn.danger:hover{background:#fde4e1}.btn.danger-solid{background:#b42318;color:#fff;border-color:#b42318}.btn.danger-solid:hover{background:#941d16}.delete-copy{font-size:14px;line-height:1.65;color:var(--muted);margin:7px 0 12px;overflow-wrap:anywhere}
+@media(max-width:400px){.ledger-entry{padding:10px}.ledger-entry-top{gap:6px}.ledger-entry-top .type-icon{width:34px;height:34px}.ledger-entry-top .entry-amount strong{font-size:12px}.ledger-products>div{gap:6px}.ledger-entry-bottom .inline-actions{width:100%}.ledger-entry-bottom .inline-actions .btn{flex:1}.history-customer>span:last-of-type{font-size:11px}}
+
+.customer-filter{padding:11px;background:#f6faf7;border-radius:12px;margin-bottom:15px}.customer-filter .filter-actions{margin-top:8px}.customer-filter .field{margin-bottom:7px}
+@media(max-width:767px){
+ .small-banner{flex-direction:column;align-items:stretch;gap:16px;padding:20px}
+ .small-banner .balance-main{width:100%}
+ .small-banner .customer-totals{gap:14px 24px}
+ .small-banner .banner-actions{margin-top:15px}
+ .small-banner .customer-contact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border-top:1px solid #ffffff32;padding-top:12px}
+ .small-banner .statement-title,.small-banner .customer-contact p{grid-column:1/-1}
+ .small-banner .customer-contact .btn{font-size:12px;padding:10px 8px;min-width:0;gap:5px}
+ .small-banner .customer-contact .btn svg{flex-shrink:0}
+}
+@media(max-width:330px){.small-banner .customer-contact{grid-template-columns:minmax(0,1fr)}}
+.history-customer>span:last-of-type{max-width:40%;color:var(--green);overflow-wrap:anywhere;text-align:right}

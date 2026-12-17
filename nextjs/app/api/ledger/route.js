@@ -15,7 +15,7 @@ function fail(err){
  return error('Unable to complete the request. Please try again.',500);
 }
 async function data(user,params){
- const uid=user.id,values=[uid],where=['e.user_id=$1'];
+ const uid=user.id,values=[uid],where=['e.user_id=$1','e.deleted_at IS NULL','c.deleted_at IS NULL'];
  const add=(sql,v)=>{values.push(v);where.push(sql.replaceAll('?', '$'+values.length));};
  if(params.get('customer'))add('e.customer_id=?',id(params.get('customer')));
  if(['credit','payment'].includes(params.get('kind')))add('e.kind=?',params.get('kind'));
@@ -25,9 +25,9 @@ async function data(user,params){
  if(params.get('to'))add('e.entry_date<=?::date',validDate(params.get('to')));
  const offset=Math.min(10000000,Math.max(0,parseInt(params.get('offset')||'0',10)||0));
  const [customers,totals,entries]=await Promise.all([
-  query(`SELECT c.id,c.name,c.phone,c.address,COALESCE(SUM(CASE WHEN e.kind='credit' THEN e.total ELSE -e.total END),0) AS balance FROM du_customers c LEFT JOIN du_entries e ON e.customer_id=c.id AND e.user_id=c.user_id WHERE c.user_id=$1 GROUP BY c.id ORDER BY c.name`,[uid]),
-  query(`SELECT COALESCE(SUM(total) FILTER(WHERE kind='credit'),0) AS credit,COALESCE(SUM(total) FILTER(WHERE kind='payment'),0) AS payment,COUNT(*) AS count FROM du_entries WHERE user_id=$1`,[uid]),
-  query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,
+  query(`SELECT c.id,c.name,c.phone,c.address,COALESCE(SUM(CASE WHEN e.kind='credit' THEN e.total ELSE -e.total END),0) AS balance, COALESCE(SUM(e.total) FILTER(WHERE e.kind='credit'),0) AS credit, COALESCE(SUM(e.total) FILTER(WHERE e.kind='payment'),0) AS payment, COUNT(e.id) AS entry_count, MAX(e.entry_date)::text AS last_activity FROM du_customers c LEFT JOIN du_entries e ON e.customer_id=c.id AND e.user_id=c.user_id AND e.deleted_at IS NULL WHERE c.user_id=$1 AND c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name`,[uid]),
+  query(`SELECT COALESCE(SUM(total) FILTER(WHERE kind='credit'),0) AS credit,COALESCE(SUM(total) FILTER(WHERE kind='payment'),0) AS payment,COUNT(*) AS count FROM du_entries WHERE user_id=$1 AND deleted_at IS NULL`,[uid]),
+  query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.version,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,
   COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items
   FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE ${where.join(' AND ')} ORDER BY e.entry_date DESC,e.id DESC LIMIT 101 OFFSET $${values.length+1}`,[...values,offset])
  ]);
@@ -39,7 +39,7 @@ export async function GET(req){
   if(!user)return json({user:null});
   const p=req.nextUrl.searchParams;
   if(p.get('export')==='csv'){
-   const {rows}=await query(`SELECT e.id,e.entry_date::text AS date,c.name AS customer,e.kind,e.total::text AS amount,e.balance_after::text AS balance,e.note FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.user_id=$1 ORDER BY e.entry_date DESC,e.id DESC`,[user.id]);
+   const {rows}=await query(`SELECT e.id,e.entry_date::text AS date,c.name AS customer,e.kind,e.total::text AS amount,e.balance_after::text AS balance,e.note FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.user_id=$1 AND e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY e.entry_date DESC,e.id DESC`,[user.id]);
    const content=[['Receipt','Date','Customer','Type','Amount PKR','Balance PKR','Note'],...rows.map(r=>[r.id,r.date,r.customer,r.kind,decimalMoney(r.amount),decimalMoney(r.balance),r.note])].map(r=>r.map(csvCell).join(',')).join('\r\n');
    return new Response('\uFEFF'+content,{headers:{...headers,'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment; filename="digital-udhar-transactions.csv"'}});
   }
@@ -79,17 +79,53 @@ export async function POST(req){
   if(action==='logout')return logout(json({ok:true}),req);
   if(action==='customer'){
    const name=field(b.name,120,'customer name'),mobile=phone(b.phone),address=field(b.address,255,'address',false);
-   const r=b.id?await query('UPDATE du_customers SET name=$1,phone=$2,address=$3 WHERE id=$4 AND user_id=$5 RETURNING id',[name,mobile,address,id(b.id),uid]):await query('INSERT INTO du_customers(user_id,name,phone,address) VALUES($1,$2,$3,$4) RETURNING id',[uid,name,mobile,address]);
+   const r=b.id?await query('UPDATE du_customers SET name=$1,phone=$2,address=$3 WHERE id=$4 AND user_id=$5 AND deleted_at IS NULL RETURNING id',[name,mobile,address,id(b.id),uid]):await query('INSERT INTO du_customers(user_id,name,phone,address) VALUES($1,$2,$3,$4) RETURNING id',[uid,name,mobile,address]);
    if(!r.rows.length)return error('Customer not found.',404);return json({ok:true,id:r.rows[0].id});
+  }
+  if(action==='delete_customer'){
+   const customerId=id(b.id);
+   await transaction(async c=>{
+    const customer=(await c.query('SELECT id FROM du_customers WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE',[customerId,uid])).rows[0];
+    if(!customer)throw new InputError('Customer not found.');
+    const count=(await c.query('SELECT COUNT(*) AS count FROM du_entries WHERE customer_id=$1 AND user_id=$2 AND deleted_at IS NULL',[customerId,uid])).rows[0].count;
+    if(BigInt(count)>0n)throw new InputError('This customer has khata history. Delete individual entries first if they were recorded by mistake.');
+    await c.query('UPDATE du_customers SET deleted_at=now() WHERE id=$1 AND user_id=$2',[customerId,uid]);
+   });
+   return json({ok:true});
+  }
+  if(action==='edit_entry'||action==='delete_entry'){
+   const customerId=id(b.customerId),entryId=id(b.id),version=Number(b.version);
+   if(!Number.isSafeInteger(version)||version<1)throw new InputError('Refresh the khata and try again.');
+   const editing=action==='edit_entry', x=editing?entryInput(b):null;
+   await transaction(async c=>{
+    // Every write takes the same customer lock, including inserts and deletes.
+    const customer=(await c.query('SELECT id FROM du_customers WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE',[customerId,uid])).rows[0];
+    if(!customer)throw new InputError('Customer not found.');
+    const old=(await c.query('SELECT * FROM du_entries WHERE id=$1 AND user_id=$2 AND customer_id=$3 AND deleted_at IS NULL FOR UPDATE',[entryId,uid,customerId])).rows[0];
+    if(!old)throw new InputError('Transaction not found.');
+    if(old.version!==version)throw new InputError('This transaction has changed. Refresh before editing again.');
+    const oldItems=(await c.query('SELECT name,qty,price,total FROM du_items WHERE entry_id=$1 ORDER BY id',[entryId])).rows;
+    await c.query('INSERT INTO du_entry_revisions(user_id,entry_id,operation,snapshot) VALUES($1,$2,$3,$4::jsonb)',[uid,entryId,editing?'edit':'delete',JSON.stringify({entry:old,items:oldItems})]);
+    if(editing){
+     await c.query('UPDATE du_entries SET kind=$1,total=$2,entry_date=$3,note=$4,version=version+1 WHERE id=$5 AND user_id=$6',[x.kind,x.total,x.date,x.note,entryId,uid]);
+     await c.query('DELETE FROM du_items WHERE entry_id=$1',[entryId]);
+     for(const item of x.items)await c.query('INSERT INTO du_items(entry_id,name,qty,price,total) VALUES($1,$2,$3,$4,$5)',[entryId,item.name,item.qty,item.price,item.total]);
+    }else await c.query('UPDATE du_entries SET deleted_at=now(),version=version+1 WHERE id=$1 AND user_id=$2',[entryId,uid]);
+    // Preserve recorded transaction order, so historical balances remain internally consistent.
+    const result=await c.query("SELECT id,balance_after,SUM(CASE WHEN kind='credit' THEN total ELSE -total END) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS next_balance FROM du_entries WHERE user_id=$1 AND customer_id=$2 AND deleted_at IS NULL ORDER BY id",[uid,customerId]);
+    for(const row of result.rows){const balance=BigInt(row.next_balance);if(balance<0n)throw new InputError('This change would make a payment exceed the outstanding udhar. Edit or delete that wasooli first.');if(balance>99999999999999n)throw new InputError('Balance limit exceeded.');}
+    await c.query("WITH balances AS (SELECT id,SUM(CASE WHEN kind='credit' THEN total ELSE -total END) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS next_balance FROM du_entries WHERE user_id=$1 AND customer_id=$2 AND deleted_at IS NULL) UPDATE du_entries e SET balance_after=b.next_balance FROM balances b WHERE e.id=b.id AND e.user_id=$1 AND e.balance_after<>b.next_balance",[uid,customerId]);
+   });
+   return json({ok:true});
   }
   if(action==='entry'){
    const x=entryInput(b);
    const entryId=await transaction(async c=>{
-    const customer=(await c.query('SELECT id FROM du_customers WHERE id=$1 AND user_id=$2 FOR UPDATE',[x.customerId,uid])).rows[0];
+    const customer=(await c.query('SELECT id FROM du_customers WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE',[x.customerId,uid])).rows[0];
     if(!customer)throw new InputError('Customer not found.');
-    const duplicate=(await c.query('SELECT id,customer_id FROM du_entries WHERE user_id=$1 AND request_key=$2',[uid,x.key])).rows[0];
-    if(duplicate){if(duplicate.customer_id!==x.customerId)throw new InputError('Invalid repeated request.');return duplicate.id;}
-    const r=(await c.query("SELECT COALESCE(SUM(CASE WHEN kind='credit' THEN total ELSE -total END),0) AS balance FROM du_entries WHERE user_id=$1 AND customer_id=$2",[uid,x.customerId])).rows[0];
+    const duplicate=(await c.query('SELECT id,customer_id,deleted_at FROM du_entries WHERE user_id=$1 AND request_key=$2',[uid,x.key])).rows[0];
+    if(duplicate){if(duplicate.deleted_at)throw new InputError('This request was deleted. Start a new entry.');if(duplicate.customer_id!==x.customerId)throw new InputError('Invalid repeated request.');return duplicate.id;}
+    const r=(await c.query("SELECT COALESCE(SUM(CASE WHEN kind='credit' THEN total ELSE -total END),0) AS balance FROM du_entries WHERE user_id=$1 AND customer_id=$2 AND deleted_at IS NULL",[uid,x.customerId])).rows[0];
     const balance=BigInt(r.balance),total=BigInt(x.total);
     if(x.kind==='payment'&&total>balance)throw new InputError('Wasooli cannot exceed remaining udhar.');
     const after=balance+(x.kind==='credit'?total:-total);if(after>99999999999999n)throw new InputError('Balance limit exceeded.');
@@ -97,7 +133,7 @@ export async function POST(req){
     for(const i of x.items)await c.query('INSERT INTO du_items(entry_id,name,qty,price,total) VALUES($1,$2,$3,$4,$5)',[entry.id,i.name,i.qty,i.price,i.total]);
     return entry.id;
    });
-   const receipt=(await query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.id=$1 AND e.user_id=$2`,[entryId,uid])).rows[0];
+   const receipt=(await query(`SELECT e.id,e.customer_id,e.kind,e.total,e.balance_after,e.version,e.entry_date::text AS entry_date,e.note,c.name AS customer_name,c.phone AS customer_phone,COALESCE((SELECT json_agg(json_build_object('name',i.name,'qty',i.qty::text,'price',i.price::text,'total',i.total::text) ORDER BY i.id) FROM du_items i WHERE i.entry_id=e.id),'[]'::json) AS items FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.id=$1 AND e.user_id=$2 AND e.deleted_at IS NULL AND c.deleted_at IS NULL`,[entryId,uid])).rows[0];
    return json({ok:true,receipt});
   }
   if(action==='profile'){

@@ -1,30 +1,30 @@
-import {money,whatsappNumber} from './validation.js';
-export function receiptMessage(r,shop) {
-  const title=r.kind==='credit'?'Udhar':'Wasooli';
-  return [shop+' — '+title+' Receipt','Receipt #'+r.id,'Date: '+r.entry_date,'Customer: '+r.customer_name,...(r.items||[]).map(i=>i.name+' × '+Number(i.qty)/1000+' — '+money(i.total)),'Total: '+money(r.total),'Remaining udhar: '+money(r.balance_after),...(r.note?['Note: '+r.note]:[]),'Shukriya!'].join('\n');
+import {money,whatsappNumber,today} from './validation.js';
+
+// One receipt for the customer's complete active khata, not a single purchase.
+export function statementMessage(c,shop){
+ return [shop+' — Customer Khata','Customer: '+c.name,'As of: '+today(),'Total Udhar: '+money(c.credit),'Total Wasooli: '+money(c.payment),'Remaining balance / Baqaya: '+money(c.balance),'Transactions: '+(c.entry_count||'0'),'Shukriya!'].join('\n');
 }
 export function waLink(phone,message){const number=whatsappNumber(phone);return 'https://wa.me/'+(/^[1-9]\d{7,14}$/.test(number)?number:'')+'?text='+encodeURIComponent(message);}
-export async function downloadReceipt(r,shop){
+export async function downloadStatement(c,shop){
  const {jsPDF}=await import('jspdf');
- // Render text with browser fonts so Urdu and mixed-language names are retained.
+ // Browser font rendering preserves Urdu and mixed-language names.
  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d'),width=840;
- canvas.width=width;canvas.height=12000;
- ctx.fillStyle='#fff';ctx.fillRect(0,0,width,canvas.height);
- let y=48;
- const line=(value,size=29,bold=false,color='#122d27')=>{
+ canvas.width=width;canvas.height=3600;ctx.fillStyle='#fff';ctx.fillRect(0,0,width,canvas.height);
+ let y=44;
+ const line=(value,size=28,bold=false,color='#122d27')=>{
   ctx.font=(bold?'700 ':'400 ')+size+'px Arial, sans-serif';ctx.fillStyle=color;
-  let str=String(value??'');let current='';
-  for(const word of str.split(/\s+/)){const next=current?current+' '+word:word;if(ctx.measureText(next).width>width-96&&current){ctx.fillText(current,48,y+size);y+=size+13;current=word;}else current=next;}
-  if(current){while(ctx.measureText(current).width>width-96){let fragment=current;while(fragment.length>1&&ctx.measureText(fragment).width>width-96)fragment=fragment.slice(0,-1);ctx.fillText(fragment,48,y+size);y+=size+13;current=current.slice(fragment.length);}ctx.fillText(current,48,y+size);y+=size+13;}
+  let current='';
+  for(const word of String(value??'').split(/\s+/)){const next=current?current+' '+word:word;if(ctx.measureText(next).width>width-96&&current){ctx.fillText(current,48,y+size);y+=size+13;current=word;}else current=next;}
+  if(current){while(ctx.measureText(current).width>width-96){let segment=current;while(segment.length>1&&ctx.measureText(segment).width>width-96)segment=segment.slice(0,-1);ctx.fillText(segment,48,y+size);y+=size+13;current=current.slice(segment.length);}ctx.fillText(current,48,y+size);y+=size+13;}
  };
- line(shop,36,true,'#0b493c');line('DIGITAL UDHAR   •   RECEIPT #'+r.id,23,true,'#536e66');
- y+=16;line(r.kind==='credit'?'UDHAR / CREDIT':'WASOOLI / PAYMENT',34,true);line(r.entry_date,25);line('Customer: '+r.customer_name,29);if(r.customer_phone)line(r.customer_phone,25);
- y+=15;ctx.strokeStyle='#d5ded9';ctx.beginPath();ctx.moveTo(48,y);ctx.lineTo(width-48,y);ctx.stroke();y+=20;
- for(const i of r.items||[]){line(i.name,28,true);line(Number(i.qty)/1000+' × '+money(i.price)+'     '+money(i.total),25);y+=8;}
- line('Total: '+money(r.total),35,true,'#0b493c');line('Remaining balance: '+money(r.balance_after),27,true);if(r.note)line('Note: '+r.note,26);
- y+=14;line('Thank you!  ·  Digital Udhar',22,false,'#536e66');
- const trimmed=document.createElement('canvas');trimmed.width=width;trimmed.height=Math.min(y+48,canvas.height);trimmed.getContext('2d').drawImage(canvas,0,0);
- const height=80*trimmed.height/width;
- const doc=new jsPDF({orientation:height>=80?'portrait':'landscape',unit:'mm',format:[80,height],compress:true});
- doc.addImage(trimmed.toDataURL('image/jpeg',0.92),'JPEG',0,0,80,height);doc.save('Digital-Udhar-Receipt-'+r.id+'.pdf');
+ const divider=()=>{y+=16;ctx.strokeStyle='#d5ded9';ctx.beginPath();ctx.moveTo(48,y);ctx.lineTo(width-48,y);ctx.stroke();y+=22;};
+ line(shop,36,true,'#0b493c');line('DIGITAL UDHAR · CUSTOMER KHATA',23,true,'#536e66');divider();
+ line('Balance receipt',36,true);line('Date: '+today(),25);line('Customer: '+c.name,29,true);if(c.phone)line('Phone: '+c.phone,24);divider();
+ line('Total Udhar: '+money(c.credit),29,true);line('Total Wasooli: '+money(c.payment),29,true);line('Transactions: '+(c.entry_count||'0'),25);
+ if(c.last_activity)line('Latest transaction date: '+c.last_activity,23);
+ divider();line('REMAINING / BAQAYA',25,true,'#536e66');line(money(c.balance),42,true,'#0b493c');divider();line('Thank you! · Digital Udhar',22,false,'#536e66');
+ const trimmed=document.createElement('canvas');trimmed.width=width;trimmed.height=y+44;trimmed.getContext('2d').drawImage(canvas,0,0);
+ const height=80*trimmed.height/width,doc=new jsPDF({orientation:height>=80?'portrait':'landscape',unit:'mm',format:[80,height],compress:true});
+ doc.addImage(trimmed.toDataURL('image/jpeg',0.94),'JPEG',0,0,80,height);
+ doc.save('Digital-Udhar-Khata-'+c.id+'-'+today()+'.pdf');
 }

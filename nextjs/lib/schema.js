@@ -29,6 +29,17 @@ CREATE TABLE IF NOT EXISTS du_items (
  name VARCHAR(150) NOT NULL, qty BIGINT NOT NULL CHECK(qty>0), price BIGINT NOT NULL CHECK(price>0), total BIGINT NOT NULL CHECK(total>0)
 );
 CREATE INDEX IF NOT EXISTS du_items_entry ON du_items(entry_id);
+-- Existing installation: additive schema upgrade, never remove old records.
+ALTER TABLE du_customers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE du_entries ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE du_entries ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS du_entry_revisions (
+ id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, entry_id BIGINT NOT NULL REFERENCES du_entries(id),
+ operation TEXT NOT NULL CHECK(operation IN ('edit','delete')),
+ snapshot JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS du_entry_revisions_entry ON du_entry_revisions(user_id,entry_id);
+
 CREATE TABLE IF NOT EXISTS du_rate_limits (
  attempt_key CHAR(64) PRIMARY KEY, attempts INTEGER NOT NULL, expires_at TIMESTAMPTZ NOT NULL
 );
