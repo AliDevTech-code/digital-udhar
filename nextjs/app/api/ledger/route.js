@@ -1,6 +1,6 @@
 import {NextResponse} from 'next/server';
 import {query,transaction} from '../../../lib/db.js';
-import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle} from '../../../lib/auth.js';
+import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle,adminSetupConfigured,verifyAdminSetupCode} from '../../../lib/auth.js';
 import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
 import {adminEmail,isAdmin,mode as billingMode,billingStatus,assertWriteAllowed,submitPayment,reviewPayment,adminData} from '../../../lib/billing.js';
 export const runtime='nodejs';
@@ -38,7 +38,7 @@ export async function GET(req){
  try{
   const user=await currentUser(req);
   const p=req.nextUrl.searchParams;
-  if(p.get('admin_session')==='1')return json({admin:isAdmin(user),enabled:billingMode()!=='disabled'});
+  if(p.get('admin_session')==='1')return json({admin:isAdmin(user),enabled:billingMode()!=='disabled',setupAvailable:!!adminEmail()&&adminSetupConfigured()});
   if(!user)return json({user:null});
   if(p.get('admin')==='1'){if(!isAdmin(user))return error('Admin access required.',403);return json(await adminData(user,p));}
   if(p.get('billing')==='1')return json(await billingStatus(user));
@@ -66,9 +66,22 @@ export async function POST(req){
   let b;try{b=JSON.parse(text);}catch{return error('Invalid request.');}
   if(!b||typeof b!=='object')return error('Invalid request.');
   const action=b.action;
+  if(action==='admin_setup'){
+   await throttle(req,'admin-setup',6);
+   const mail=email(b.email);
+   // Never expose the configured email or reveal whether an account exists until the secret matches.
+   if(!adminEmail()||mail!==adminEmail()||!verifyAdminSetupCode(b.setupCode))return error('Setup code or email is incorrect. Check the Vercel settings.',403);
+   const secret=password(b.password);
+   if(secret.length<12)return error('Choose an admin password with at least 12 characters.');
+   if(secret===b.setupCode)return error('Choose a password different from the setup code.');
+   // One-time account creation, not a password reset. UNIQUE email prevents concurrent reuse.
+   const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',['Digital Udhar Admin','Administrator',mail,'',await hashPassword(secret)]);
+   if(!r.rows.length)return error('Admin account already exists. Sign in with your existing password.',409);
+   return session(json({ok:true}),r.rows[0].id,req);
+  }
   if(action==='signup'){
    await throttle(req,'signup',8);const mail=email(b.email),secret=password(b.password);
-   if(adminEmail()&&mail===adminEmail())return error('This account is reserved. Sign in with your existing admin account.',403);
+   if(adminEmail()&&mail===adminEmail())return error('This account is reserved. Open the admin portal to sign in or complete first-time setup.',403);
    const shop=field(b.shop,120,'shop name'),owner=field(b.owner,100,'owner name'),mobile=phone(b.phone);
    const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',[shop,owner,mail,mobile,await hashPassword(secret)]);
    return session(json({ok:true}),r.rows[0].id,req);
