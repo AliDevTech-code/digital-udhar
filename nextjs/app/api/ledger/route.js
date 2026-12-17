@@ -2,7 +2,7 @@ import {NextResponse} from 'next/server';
 import {query,transaction} from '../../../lib/db.js';
 import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle} from '../../../lib/auth.js';
 import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
-import {adminEmail,isAdmin,billingStatus,assertWriteAllowed,submitPayment,reviewPayment,adminData} from '../../../lib/billing.js';
+import {adminEmail,isAdmin,mode as billingMode,billingStatus,assertWriteAllowed,submitPayment,reviewPayment,adminData} from '../../../lib/billing.js';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
@@ -37,8 +37,9 @@ async function data(user,params){
 export async function GET(req){
  try{
   const user=await currentUser(req);
-  if(!user)return json({user:null});
   const p=req.nextUrl.searchParams;
+  if(p.get('admin_session')==='1')return json({admin:isAdmin(user),enabled:billingMode()!=='disabled'});
+  if(!user)return json({user:null});
   if(p.get('admin')==='1'){if(!isAdmin(user))return error('Admin access required.',403);return json(await adminData(user,p));}
   if(p.get('billing')==='1')return json(await billingStatus(user));
   if(p.get('export')==='csv'){
@@ -72,10 +73,11 @@ export async function POST(req){
    const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',[shop,owner,mail,mobile,await hashPassword(secret)]);
    return session(json({ok:true}),r.rows[0].id,req);
   }
-  if(action==='login'){
+  if(action==='login'||action==='admin_login'){
    const mail=email(b.email);await throttle(req,'login-ip',30);await throttle(req,'login-'+mail,8);
-   const record=(await query('SELECT id,password_hash FROM du_users WHERE email=$1',[mail])).rows[0];
+   const record=(await query('SELECT id,email,password_hash FROM du_users WHERE email=$1',[mail])).rows[0];
    if(!(await verifyPassword(b.password,record?.password_hash||dummyHash))||!record)return error('Email or password is incorrect.',401);
+   if(action==='admin_login'&&!isAdmin(record))return error('Email or password is incorrect.',401);
    return session(json({ok:true}),record.id,req);
   }
   const user=await currentUser(req);if(!user)return error('Please sign in first.',401);
