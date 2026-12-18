@@ -65,8 +65,8 @@ function EntryForm({customers,preset,onSave,onAdd,busy,mappedIds}){
 export default function Dashboard(){
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[initialError,setInitialError]=useState(''),[tab,setTab]=useState('home'),[drawer,setDrawer]=useState(false),[message,setMessage]=useState(null),[busy,setBusy]=useState(false),[modal,setModal]=useState(null),[selectedCustomer,setSelectedCustomer]=useState(null),[search,setSearch]=useState(''),[filters,setFilters]=useState(blankFilters),[applied,setApplied]=useState(blankFilters),[preset,setPreset]=useState({}),[entryVersion,setEntryVersion]=useState(0),[installEvent,setInstallEvent]=useState(null);
  const [refreshing,setRefreshing]=useState(false),loadSequence=useRef(0);
- const [device,setDevice]=useState({enabled:false,offline:false,pending:0,legacy:false,warning:''}),[preparing,setPreparing]=useState(false);
- const service=useRef(null),dataRef=useRef(null),deviceRef=useRef(device),queryRef=useRef({f:blankFilters,offset:0}),mappedIds=useRef({}),busyRef=useRef(false),syncTask=useRef(null),syncAgain=useRef(false);
+ const [device,setDevice]=useState({enabled:false,offline:false,pending:0,legacy:false,warning:''}),[preparing,setPreparing]=useState(false),[shellState,setShellState]=useState("checking");
+ const service=useRef(null),dataRef=useRef(null),deviceRef=useRef(device),queryRef=useRef({f:blankFilters,offset:0}),mappedIds=useRef({}),busyRef=useRef(false),syncTask=useRef(null),syncAgain=useRef(false),shellTask=useRef(null);
  if(!service.current)service.current=new DashboardKhata();
  const toast=(text,kind='error')=>setMessage({text,kind});
  const applyMapping=useCallback(mapping=>{
@@ -119,18 +119,24 @@ export default function Dashboard(){
   if(sequence===loadSequence.current)apply(result);else applyMapping(result.mapped||{});
   return result.data;
  },[apply,applyMapping,startSync]);
+ const repairShell=useCallback(()=>{
+  if(!navigator.onLine||!deviceRef.current.enabled||shellTask.current)return;
+  setShellState('checking');
+  shellTask.current=prepareOfflineShell().then(()=>setShellState('ready')).catch(()=>setShellState('failed')).finally(()=>{shellTask.current=null;});
+ },[]);
  useEffect(()=>{
-  load().then(()=>{if(deviceRef.current.enabled&&navigator.onLine)prepareOfflineShell().catch(()=>{});}).catch(e=>{setInitialError(e.message);setData({user:null});}).finally(()=>setLoading(false));
+  load().then(repairShell).catch(e=>{setInitialError(e.message);setData({user:null});}).finally(()=>setLoading(false));
   const handler=e=>{e.preventDefault();setInstallEvent(e)};
   const refreshConnection=()=>{if(!dataRef.current?.user||busyRef.current)return;const {f,offset}=queryRef.current;load(f,offset).catch(e=>{if(e.connection){const state={...deviceRef.current,offline:true,warning:deviceRef.current.enabled?'':'Offline use is not enabled on this phone.'};deviceRef.current=state;setDevice(state);}else setMessage({text:e.message,kind:'error'});});};
   const foreground=()=>{if(document.visibilityState==='visible')refreshConnection();};
-  window.addEventListener('beforeinstallprompt',handler);window.addEventListener('online',refreshConnection);window.addEventListener('offline',refreshConnection);document.addEventListener('visibilitychange',foreground);
+  const reconnect=()=>{refreshConnection();repairShell();};
+  window.addEventListener('beforeinstallprompt',handler);window.addEventListener('online',reconnect);window.addEventListener('offline',refreshConnection);document.addEventListener('visibilitychange',foreground);
   if('serviceWorker' in navigator&&window.isSecureContext)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{});
   const timer=setInterval(()=>{if(document.visibilityState==='visible'&&(deviceRef.current.enabled||deviceRef.current.offline)&&!busyRef.current&&!syncTask.current)refreshConnection();},10000);
-  return()=>{clearInterval(timer);window.removeEventListener('beforeinstallprompt',handler);window.removeEventListener('online',refreshConnection);window.removeEventListener('offline',refreshConnection);document.removeEventListener('visibilitychange',foreground);};
- },[load]);
+  return()=>{clearInterval(timer);window.removeEventListener('beforeinstallprompt',handler);window.removeEventListener('online',reconnect);window.removeEventListener('offline',refreshConnection);document.removeEventListener('visibilitychange',foreground);};
+ },[load,repairShell]);
  const refreshNow=async()=>{setRefreshing(true);try{const {f,offset}=queryRef.current;await load(f,offset,true);if(!deviceRef.current.warning)toast(deviceRef.current.pending?'Records are saved on your phone. Sync will continue when connected.':deviceRef.current.offline?'Offline copy refreshed.':'Khata refreshed.','success');}catch(e){toast(e.message);}finally{setRefreshing(false);}};
- const enable=async()=>{if(preparing||busyRef.current)return;setPreparing(true);busyRef.current=true;try{const {f,offset}=queryRef.current;apply(await service.current.enable(dataRef.current.user,f,offset));toast('Offline ready. Use this same dashboard without internet.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
+ const enable=async()=>{if(preparing||busyRef.current)return;setPreparing(true);busyRef.current=true;try{const {f,offset}=queryRef.current;apply(await service.current.enable(dataRef.current.user,f,offset));setShellState('ready');toast('Offline ready. Use this same dashboard without internet.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
  const disable=async()=>{if(!confirm('Remove the offline copy from this phone? Your synced online records will remain.'))return;setPreparing(true);busyRef.current=true;try{await service.current.disable(dataRef.current.user);await load();toast('Offline copy removed.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
  const discardRejected=async()=>{if(!confirm('Remove the rejected pending transaction? The server did not accept it. Save a CSV first, then enter the corrected amount.'))return;setPreparing(true);busyRef.current=true;try{const {f,offset}=queryRef.current;apply(await service.current.discardRejected(dataRef.current.user,f,offset));toast('Rejected transaction removed. You can enter the corrected amount.','success');}catch(e){toast(e.message);}finally{setPreparing(false);busyRef.current=false;}};
  const exportCsv=e=>{if(device.offline||device.pending||data?.local){e.preventDefault();service.current.export(dataRef.current.user).catch(err=>toast(err.message));}};
@@ -159,7 +165,7 @@ export default function Dashboard(){
  const user=data?.user,customers=data?.customers||[],totals=data?.totals||{},entries=data?.entries||[],remaining=BigInt(totals.credit||0)-BigInt(totals.payment||0),activeCustomer=customers.find(c=>c.id===selectedCustomer);
  const filteredCustomers=useMemo(()=>customers.filter(c=>(c.name+' '+c.phone+' '+c.address).toLowerCase().includes(search.toLowerCase())),[customers,search]);
  if(loading)return <div className="splash"><Logo/><div className="spinner"/><p>Opening your khata…</p></div>;
- if(!user)return <><Landing initialError={initialError} onAuth={async()=>{setInitialError('');mappedIds.current={};await load();setTab('home');}}/><Toast text={message?.text} kind={message?.kind} close={()=>setMessage(null)}/></>;
+ if(!user)return <><Landing initialError={initialError} onAuth={async()=>{setInitialError('');mappedIds.current={};await load();repairShell();setTab('home');}}/><Toast text={message?.text} kind={message?.kind} close={()=>setMessage(null)}/></>;
  const newCustomer=()=>{if(gate())setModal({type:'customer',editing:null});};
  const navButton=({id,label,icon:Icon})=><button key={id} onClick={()=>navigate(id)} className={'nav-link '+((tab===id||(tab==='customer'&&id==='customers'))?'active':'')}><Icon size={21}/><span>{label}</span>{id==='entry'&&<span className="new-indicator"/>}</button>;
  return <div className="app-shell">
@@ -169,8 +175,8 @@ export default function Dashboard(){
  <main className="content">
  <section className="device-status" aria-label="Offline status">
  <div className={'device-status-icon '+(device.offline?'down':'')}>{device.offline?<WifiOff size={19}/>:<Wifi size={19}/>}</div>
- <div className="device-status-copy"><strong>{device.offline?'Offline':device.pending?'Online · Sync pending':device.enabled?'Offline ready':'Online'}</strong><small>{device.pending?device.pending+' pending change'+(device.pending===1?'':'s')+' · Saved on this phone':device.enabled?(device.offline?'Use your khata as usual. Changes sync on reconnect.':'Same dashboard works without internet.'):device.legacy?'An earlier offline copy needs recovery first.':device.otherCopy?'Another shop has pending records on this phone.':'Enable only on your personal phone; anyone using this browser can open its offline copy.'}</small></div>
- {device.legacy?<a href="/offline" className="btn secondary">Recover old copy</a>:!device.enabled&&!device.otherCopy&&!device.offline?<Btn variant="secondary" onClick={enable} disabled={preparing||busy}>{preparing?'Preparing…':'Enable offline'}</Btn>:device.enabled&&device.pending>0?<Btn variant="secondary" onClick={refreshNow} disabled={refreshing||busy}><RefreshCw size={16}/> Sync</Btn>:null}
+ <div className="device-status-copy"><strong>{device.offline?'Offline':device.pending?'Online · Sync pending':device.enabled?(shellState==='ready'?'Offline ready':shellState==='failed'?'Offline download needed':'Preparing offline app…'):'Online'}</strong><small>{device.pending?device.pending+' pending change'+(device.pending===1?'':'s')+' · Saved on this phone':device.enabled?(device.offline?'Use your khata as usual. Changes sync on reconnect.':(shellState==='ready'?'Same dashboard works without internet.':shellState==='failed'?'Saved records are safe. Repair the app download before going offline.':'Keep the internet connected until Offline ready appears.')):device.legacy?'An earlier offline copy needs recovery first.':device.otherCopy?'Another shop has pending records on this phone.':'Enable only on your personal phone; anyone using this browser can open its offline copy.'}</small></div>
+ {device.legacy?<a href="/offline" className="btn secondary">Recover old copy</a>:!device.enabled&&!device.otherCopy&&!device.offline?<Btn variant="secondary" onClick={enable} disabled={preparing||busy}>{preparing?'Preparing…':'Enable offline'}</Btn>:device.enabled&&!device.offline&&shellState==='failed'?<Btn variant="secondary" onClick={repairShell}>Repair offline</Btn>:device.enabled&&device.pending>0?<Btn variant="secondary" onClick={refreshNow} disabled={refreshing||busy}><RefreshCw size={16}/> Sync</Btn>:null}
  </section>
  {device.warning&&<div className="device-warning" role="status"><AlertCircle size={17}/><div>{device.warning}{device.rejected&&<div className="inline-actions"><Btn variant="secondary" onClick={exportCsv}><Download size={15}/> Save CSV</Btn><Btn variant="danger" disabled={preparing||busy} onClick={discardRejected}>Remove rejected entry</Btn></div>}</div></div>}
  {data.local&&data.historyComplete===false&&<p className="device-history-note">Offline history contains recent transactions only; customer balances include the full last-synced ledger.</p>}
