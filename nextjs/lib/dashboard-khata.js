@@ -139,7 +139,7 @@ export class DashboardKhata{
     const current=await this.get();
     const own=same(current,user)&&!current.record.suspended;
     if(!own){if(expectLocal||!navigator.onLine)throw Error('Offline copy is not ready. Connect once and enable offline on this phone.');return null;}
-    const v=current.data;if(!canWrite(v.snapshot))throw Error('Subscription expired. Connect and renew before adding records.');
+    const v=current.data;if(!canWrite(v.snapshot))throw Error('Sign in to prepare this phone before adding records.');
     if(v.operations.length>=500)throw Error('Sync the 500 pending records before adding more.');
     const customerId=v.aliases?.[body.customerId]||this.ids[body.customerId]||body.customerId;
     const op=body.action==='customer'?makeCustomer(body,body.requestKey||crypto.randomUUID()):makeEntry({...body,customerId},body.requestKey||crypto.randomUUID());

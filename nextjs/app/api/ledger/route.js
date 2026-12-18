@@ -1,9 +1,9 @@
 import {NextResponse} from 'next/server';
 import {offlineSnapshot,syncOffline} from '../../../lib/offline-sync.js';
 import {query,transaction} from '../../../lib/db.js';
-import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle,adminSetupConfigured,verifyAdminSetupCode} from '../../../lib/auth.js';
+import {currentUser,hashPassword,verifyPassword,dummyHash,session,logout,throttle} from '../../../lib/auth.js';
 import {InputError,field,email,password,phone,id,entryInput,csvCell,validDate,decimalMoney} from '../../../lib/validation.js';
-import {adminEmail,isAdmin,mode as billingMode,billingStatus,assertWriteAllowed,submitPayment,reviewPayment,adminData} from '../../../lib/billing.js';
+import {billingStatus} from '../../../lib/billing.js';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
@@ -37,12 +37,11 @@ async function data(user,params){
 }
 export async function GET(req){
  try{
-  const user=await currentUser(req);
   const p=req.nextUrl.searchParams;
-  if(p.get('admin_session')==='1')return json({admin:isAdmin(user),enabled:billingMode()!=='disabled',setupAvailable:!!adminEmail()&&adminSetupConfigured()});
+  if(p.has('admin_session')||p.has('admin'))return error('Not found.',404);
+  const user=await currentUser(req);
   if(!user)return json({user:null});
   if(p.get('offline_snapshot')==='1'){if(p.get('accountId')&&p.get('accountId')!==String(user.id))return error('Sign in to the same shop account to sync.',403);return json(await offlineSnapshot(user));}
-  if(p.get('admin')==='1'){if(!isAdmin(user))return error('Admin access required.',403);return json(await adminData(user,p));}
   if(p.get('billing')==='1')return json(await billingStatus(user));
   if(p.get('export')==='csv'){
    const {rows}=await query(`SELECT e.id,e.entry_date::text AS date,c.name AS customer,e.kind,e.total::text AS amount,e.balance_after::text AS balance,e.note FROM du_entries e JOIN du_customers c ON c.id=e.customer_id AND c.user_id=e.user_id WHERE e.user_id=$1 AND e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY e.entry_date DESC,e.id DESC`,[user.id]);
@@ -68,40 +67,23 @@ export async function POST(req){
   let b;try{b=JSON.parse(text);}catch{return error('Invalid request.');}
   if(!b||typeof b!=='object')return error('Invalid request.');
   const action=b.action;
-  if(action==='admin_setup'){
-   await throttle(req,'admin-setup',6);
-   const mail=email(b.email);
-   // Never expose the configured email or reveal whether an account exists until the secret matches.
-   if(!adminEmail()||mail!==adminEmail()||!verifyAdminSetupCode(b.setupCode))return error('Setup code or email is incorrect. Check the Vercel settings.',403);
-   const secret=password(b.password);
-   if(secret.length<12)return error('Choose an admin password with at least 12 characters.');
-   if(secret===b.setupCode)return error('Choose a password different from the setup code.');
-   // One-time account creation, not a password reset. UNIQUE email prevents concurrent reuse.
-   const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',['Digital Udhar Admin','Administrator',mail,'',await hashPassword(secret)]);
-   if(!r.rows.length)return error('Admin account already exists. Sign in with your existing password.',409);
-   return session(json({ok:true}),r.rows[0].id,req);
-  }
+  if(['admin_setup','admin_login','submit_payment','review_payment'].includes(action))return error('Not found.',404);
   if(action==='signup'){
    await throttle(req,'signup',8);const mail=email(b.email),secret=password(b.password);
-   if(adminEmail()&&mail===adminEmail())return error('This account is reserved. Open the admin portal to sign in or complete first-time setup.',403);
    const shop=field(b.shop,120,'shop name'),owner=field(b.owner,100,'owner name'),mobile=phone(b.phone);
    const r=await query('INSERT INTO du_users(shop,owner,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',[shop,owner,mail,mobile,await hashPassword(secret)]);
    return session(json({ok:true}),r.rows[0].id,req);
   }
-  if(action==='login'||action==='admin_login'){
+  if(action==='login'){
    const mail=email(b.email);await throttle(req,'login-ip',30);await throttle(req,'login-'+mail,8);
    const record=(await query('SELECT id,email,password_hash FROM du_users WHERE email=$1',[mail])).rows[0];
    if(!(await verifyPassword(b.password,record?.password_hash||dummyHash))||!record)return error('Email or password is incorrect.',401);
-   if(action==='admin_login'&&!isAdmin(record))return error('Email or password is incorrect.',401);
    return session(json({ok:true}),record.id,req);
   }
   const user=await currentUser(req);if(!user)return error('Please sign in first.',401);
   const uid=user.id;
   if(action==='logout')return logout(json({ok:true}),req);
   if(action==='offline_sync')return json(await syncOffline(user,b));
-  if(action==='submit_payment'){await throttle(req,'payment-'+uid,12);return json(await submitPayment(user,b));}
-  if(action==='review_payment'){if(!isAdmin(user))return error('Admin access required.',403);return json(await reviewPayment(user,b));}
-  if(['customer','delete_customer','entry','edit_entry','delete_entry'].includes(action))await assertWriteAllowed(user);
   if(action==='customer'){
    const name=field(b.name,120,'customer name'),mobile=phone(b.phone),address=field(b.address,255,'address',false);
    const r=b.id?await query('UPDATE du_customers SET name=$1,phone=$2,address=$3 WHERE id=$4 AND user_id=$5 AND deleted_at IS NULL RETURNING id',[name,mobile,address,id(b.id),uid]):await query('INSERT INTO du_customers(user_id,name,phone,address) VALUES($1,$2,$3,$4) RETURNING id',[uid,name,mobile,address]);

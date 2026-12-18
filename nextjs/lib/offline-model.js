@@ -1,9 +1,8 @@
 import {entryInput,field,phone,InputError,decimalMoney,csvCell} from './validation.js';
 const compare=(a,b)=>a===b?0:a>b?1:-1;
-export function canWrite(snapshot,now=Date.now()){
- const b=snapshot?.billing;if(!b)return false;if(b.admin||b.mode==='disabled')return true;
- return b.writeAllowed===true&&Number.isFinite(Date.parse(b.activeUntil))&&Date.parse(b.activeUntil)>now;
-}
+// Old cached copies may contain expired trial metadata. Subscription checks
+// no longer apply; only an authenticated cached account can write locally.
+export function canWrite(snapshot){return !!snapshot?.user?.id;}
 export function project(snapshot,operations){
  const customers=structuredClone(snapshot.customers).map(c=>({...c,id:String(c.id)})),entries=structuredClone(snapshot.entries).map(e=>({...e,id:String(e.id),customer_id:String(e.customer_id)}));
  const byId=new Map(customers.map(c=>[c.id,c]));
@@ -47,7 +46,6 @@ export function dashboardProjection(v,filters={},offset=0){
  const q=String(filters.q||'').toLowerCase().trim();
  const entries=view.entries.filter(e=>(!filters.customer||e.customer_id===filters.customer)&&(!filters.kind||e.kind===filters.kind)&&(!filters.from||e.entry_date>=filters.from)&&(!filters.to||e.entry_date<=filters.to)&&(!q||[e.customer_name,e.customer_phone,e.note].some(x=>String(x||'').toLowerCase().includes(q))));
  const customers=view.customers.map(c=>({...c,offlineSnapshot:v.snapshot.syncedAt}));
- const billing={...v.snapshot.billing,writeAllowed:canWrite(v.snapshot)&&!conflict};
- if(!billing.writeAllowed&&billing.state!=='expired'&&!conflict)billing.state='expired';
+ const billing={mode:'disabled',admin:false,writeAllowed:canWrite(v.snapshot)&&!conflict};
  return {user:v.snapshot.user,billing,customers,entries:entries.slice(offset,offset+100),offset,more:entries.length>offset+100,totals:{credit:String(view.totals.credit),payment:String(view.totals.payment),count:String(customers.reduce((n,c)=>n+BigInt(c.entry_count||0),0n))},historyComplete:v.snapshot.historyComplete,local:true,conflict};
 }

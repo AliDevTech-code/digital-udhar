@@ -5,13 +5,6 @@ import {InputError} from './validation.js';
 const scrypt=promisify(rawScrypt);
 const hash=(v)=>createHash('sha256').update(v).digest('hex');
 export const cookieName='du_session';
-// This optional server-only secret is used solely to create a missing reserved admin.
-export function adminSetupConfigured(){const value=process.env.DU_ADMIN_SETUP_CODE;return typeof value==='string'&&value.length>=24&&value.length<=128;}
-export function verifyAdminSetupCode(code){
- if(!adminSetupConfigured()||typeof code!=='string'||code.length>128)return false;
- return timingSafeEqual(Buffer.from(hash(code),'hex'),Buffer.from(hash(process.env.DU_ADMIN_SETUP_CODE),'hex'));
-}
-
 const options={N:16384,r:8,p:1,maxmem:64*1024*1024};
 export async function hashPassword(password){const salt=randomBytes(16);const key=await scrypt(password,salt,64,options);return salt.toString('hex')+':'+key.toString('hex');}
 export async function verifyPassword(password,encoded){try{if(typeof password!=='string'||password.length>128)return false;const [salt,expected]=String(encoded).split(':');if(!/^[0-9a-f]{32}$/i.test(salt)||!/^[0-9a-f]{128}$/i.test(expected))return false;const key=await scrypt(password,Buffer.from(salt,'hex'),64,options);return timingSafeEqual(key,Buffer.from(expected,'hex'));}catch{return false;}}

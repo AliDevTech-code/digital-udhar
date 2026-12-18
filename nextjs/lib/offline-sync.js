@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {query,transaction} from './db.js';
-import {billingStatus,assertWriteAllowed} from './billing.js';
+import {billingStatus} from './billing.js';
 import {InputError,field,phone,entryInput,id} from './validation.js';
 export const OFFLINE_HISTORY_LIMIT=500;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -23,8 +23,6 @@ export async function offlineSnapshot(user){
 export async function syncOffline(user,body){
  if(String(body.accountId)!==String(user.id))throw new InputError('Sign in to the same shop account before syncing.');
  if(!Array.isArray(body.operations)||!body.operations.length||body.operations.length>20)throw new InputError('Invalid offline sync batch.');
- // All new operations are checked against the current subscription on the server.
- await assertWriteAllowed(user);
  return transaction(async c=>{
   const uid=user.id;
   await c.query('SELECT id FROM du_users WHERE id=$1 FOR UPDATE',[uid]);

@@ -11,9 +11,3 @@ export async function readDevice(){const record=await raw();if(!record)return nu
 export async function makeDevice(data){data={...data,deviceId:crypto.randomUUID()};const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),record=await seal(data,key);await write(record,null);return {record,data};}
 export async function saveDevice(current,data,suspended=false){data={...data,deviceId:current.data.deviceId||current.record.revision};const record=await seal(data,current.record.key,suspended);await write(record,current.record.revision);return {record,data};}
 export async function clearDevice(current){await write(null,current.record.revision);}
-
-export async function endTrustedDeviceSession(){
- if(!('indexedDB' in window)||!crypto.subtle)return;
- const finish=async()=>{const current=await readDevice();if(!current)return;if(current.data.operations.length)await saveDevice(current,current.data,true);else await clearDevice(current);};
- if(navigator.locks?.request)await navigator.locks.request('du-dashboard-network-v3',()=>navigator.locks.request('du-dashboard-khata-v2',finish));else await finish();
-}
